@@ -1,6 +1,6 @@
 <div align="center">
 
-# 🔐 Alexander Portfolio — Auth + Notification Service Stack
+# 🔐 Alexander Portfolio — Auth + Landing Page + Notification Service Stack
 
 ![.NET](https://img.shields.io/badge/.NET-10-512BD4?style=for-the-badge&logo=dotnet&logoColor=white)
 ![Go](https://img.shields.io/badge/Go-1.22%2B-00ADD8?style=for-the-badge&logo=go&logoColor=white)
@@ -8,7 +8,7 @@
 ![Redis](https://img.shields.io/badge/Redis-7.0-DC382D?style=for-the-badge&logo=redis&logoColor=white)
 ![JWT](https://img.shields.io/badge/JWT-Bearer-000000?style=for-the-badge&logo=jsonwebtokens&logoColor=white)
 
-### 🚀 Current app state: transactional outbox + HTTP polling between auth-service and notification-service
+### 🚀 Current app state: transactional outbox + HTTP polling across auth-service, landing-page-service and notification-service
 
 </div>
 
@@ -26,6 +26,7 @@
 - [🧪 Testing](#-testing)
 - [🐳 Docker](#-docker)
 - [📊 API Documentation](#-api-documentation)
+- [🔒 Security Hardening](#-security-hardening)
 
 ---
 
@@ -72,21 +73,31 @@
 │  • internal /api/outbox endpoints                          │
 │  • Swagger + API docs                                       │
 ├────────────────────────────────────────────────────────────┤
+│              Landing Page Service (.NET 10)                │
+│                                                            │
+│  • Public portfolio content (intro, projects, blog, etc.)  │
+│  • Admin-gated content management                          │
+│  • ImageKit media uploads + validation                     │
+│  • ApiPilot OpenAPI + gated Swagger UI                     │
+│  • transactional outbox writes                             │
+│  • internal /api/v1/outbox endpoints (X-Api-Key)           │
+├────────────────────────────────────────────────────────────┤
 │                 Notification Service (Go Gin)              │
 │                                                            │
 │  • REST notification APIs                                  │
 │  • WebSocket real-time delivery                            │
 │  • inbox deduplication                                     │
-│  • polls auth-service outbox via HTTP                      │
+│  • polls auth + landing-page outboxes via HTTP             │
 ├────────────────────────────────────────────────────────────┤
 │                    Shared Data Stores                      │
 │                                                            │
-│  • PostgreSQL: auth data, notifications, outbox/inbox     │
-│  • Redis: blacklist, cache, idempotency support            │
+│  • PostgreSQL: auth data, landing content, notifications,  │
+│    outbox/inbox                                            │
+│  • Redis: blacklist, cache, rate limiting, idempotency     │
 └────────────────────────────────────────────────────────────┘
 ```
 
-The active inter-service model is no longer broker-based. Events are written to the auth-service outbox in the same database transaction, then the notification-service polls via HTTP and acknowledges processed messages.
+The active inter-service model is no longer broker-based. Events are written to each producer's outbox in the same database transaction, then the notification-service polls via HTTP (authenticated with `X-Api-Key`) and acknowledges processed messages.
 
 ---
 
@@ -108,47 +119,74 @@ The active inter-service model is no longer broker-based. Events are written to 
 
 ## 📥 Setup
 
+Each service has its own `.env` file (gitignored). Copy the template values from the table below into the service's `.env`.
+
 ```bash
 # Clone repository
 git clone https://github.com/sancy1/alexander-portfolio-v2.git
+cd alexander-portfolio-v2
 
-cd alexander-portfolio-v2/services/auth-service
-
-# Restore packages
+# --- Auth Service (.NET 10) ---
+cd services/auth-service
 dotnet restore
-
-# Build solution
 dotnet build
-
-# Run migrations
 dotnet ef database update \
   --project AuthService.Infrastructure \
   --startup-project AuthService.API
+cd AuthService.API && dotnet run   # http://localhost:5000
 
-# Run API
-cd AuthService.API
+# --- Landing Page Service (.NET 10) ---
+cd ../../landing-page-service
+dotnet restore
+dotnet build
+dotnet run --project LandingPageService.API   # http://localhost:5287
 
-dotnet run
+# --- Notification Service (Go) ---
+cd ../notification-service
+go mod download
+go run ./cmd/api                              # http://localhost:8081
 ```
 
 ---
 
 ## ⚙️ Configuration
 
-Create a `.env` file inside `AuthService.API/`
+Each service reads its own `.env` (loaded at startup). The three files share `JWT_SECRET`, `JWT_ISSUER`, `JWT_AUDIENCE`, `DATABASE_URL`, `REDIS_*` and `INTER_SERVICE_API_KEY` — keep them in sync.
+
+| Service | `.env` location | Port |
+| ------- | --------------- | ---- |
+| Auth | `services/auth-service/AuthService.API/.env` | 5000 |
+| Landing Page | `services/landing-page-service/LandingPageService.API/.env` | 5287 |
+| Notification | `services/notification-service/.env` | 8081 |
+
+Key variables (all three services):
 
 ```env
-DATABASE_URL=Host=localhost;Port=5432;Database=portfolio_db;Username=postgres;Password=postgres;
-
-JWT_SECRET=your-super-secret-key-minimum-32-characters
-
+DATABASE_URL=postgresql://user:pass@host:5432/db?sslmode=require
+JWT_SECRET=<64-char hex secret, shared>
 JWT_ISSUER=auth-service
-
 JWT_AUDIENCE=portfolio-api
+REDIS_HOST=...
+REDIS_PORT=...
+REDIS_USER=default
+REDIS_PASSWORD=...
+INTER_SERVICE_API_KEY=<shared secret for X-Api-Key>
+NOTIFICATION_SERVICE_URL=http://localhost:8081
+AUTH_SERVICE_URL=http://localhost:5000
+```
 
-JWT_EXPIRY_MINUTES=360
+Landing-page-specific:
 
-ADMIN_MASTER_KEY=SUPER_SECRET_ADMIN_KEY_2024
+```env
+ASPNETCORE_URLS=http://localhost:5287
+CORS_ALLOWED_ORIGINS=http://localhost:3000,http://localhost:5287
+ENABLE_SWAGGER=true
+SWAGGER_ADMIN_USER=admin-sancy
+SWAGGER_ADMIN_PASSWORD=<strong password>
+IMAGEKIT_ID=...
+IMAGEKIT_URL_ENDPOINT=...
+IMAGEKIT_PUBLIC_KEY=...
+IMAGEKIT_PRIVATE_KEY=...
 ```
 
 ---
@@ -221,7 +259,26 @@ ADMIN_MASTER_KEY=SUPER_SECRET_ADMIN_KEY_2024
 
 ---
 
-# 🔐 Authentication
+## 🌐 Landing Page Service (port 5287)
+
+Public content endpoints (no auth) and admin-gated management endpoints (JWT + `Admin` role). Inter-service outbox endpoints use `X-Api-Key`.
+
+| Method | Endpoint                              | Auth        | Description              |
+| ------ | ------------------------------------- | ----------- | ------------------------ |
+| GET    | `/api/v1/content/intro`               | ❌          | Get intro content        |
+| POST   | `/api/v1/content/intro`               | ✅ Admin    | Update intro content     |
+| GET    | `/api/v1/content/projects`            | ❌          | List projects            |
+| POST   | `/api/v1/content/projects`            | ✅ Admin    | Create project           |
+| GET    | `/api/v1/media`                       | ❌          | List media assets        |
+| POST   | `/api/v1/media`                       | ✅ Admin    | Upload media (ImageKit)  |
+| GET    | `/api/v1/outbox/pending`              | 🔑 X-Api-Key| Poll pending outbox msgs |
+| POST   | `/api/v1/outbox/ack`                  | � X-Api-Key| Acknowledge processed    |
+
+> Full endpoint list: Swagger UI at `/swagger` (gated by `ENABLE_SWAGGER` + basic auth) or ApiPilot OpenAPI at `/openapi/v1.json`.
+
+---
+
+# � Authentication
 
 ## 🪪 JWT Token Structure
 
@@ -417,7 +474,7 @@ docker run -d \
 ```dockerfile
 # Stage 1: Build
 
-FROM mcr.microsoft.com/dotnet/sdk:9.0 AS build
+FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
 
 WORKDIR /src
 
@@ -427,7 +484,7 @@ RUN dotnet publish -c Release -o /app/publish
 
 # Stage 2: Runtime
 
-FROM mcr.microsoft.com/dotnet/aspnet:9.0 AS runtime
+FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS runtime
 
 WORKDIR /app
 
@@ -444,13 +501,17 @@ ENTRYPOINT ["dotnet", "AuthService.API.dll"]
 
 Once running, access:
 
-```text
-http://localhost:5000/swagger
-```
+| Service | Swagger URL | Auth |
+| ------- | ----------- | ---- |
+| Auth | `http://localhost:5000/swagger` | JWT (`Authorize` button) |
+| Landing Page | `http://localhost:5287/swagger` | Basic auth (`SWAGGER_ADMIN_USER`/`SWAGGER_ADMIN_PASSWORD`) |
+| Notification | `http://localhost:8081/swagger/index.html` | Basic auth (when `ENABLE_SWAGGER=true`) |
+
+Landing-page ApiPilot OpenAPI spec: `http://localhost:5287/openapi/v1.json`
 
 ### ✨ Features
 
-- 🔒 JWT authentication (`Authorize` button)
+- 🔒 JWT / basic authentication
 - 📝 Request/response schemas
 - 🧪 "Try it out" testing
 - 📚 Grouped by controller
@@ -473,6 +534,27 @@ npx @openapitools/openapi-generator-cli generate \
 
 ---
 
+# 🔒 Security Hardening
+
+The stack was audited and hardened. Key controls now in place:
+
+| Control | Where | Notes |
+| ------- | ----- | ----- |
+| JWT fail-fast | All .NET services | `JWT_SECRET` >= 32 chars required at startup |
+| Admin policy | Landing page | `[Authorize(Policy="Admin")]` on content mutations |
+| Redis TLS | Landing page | Certificate validation enforced for Aiven Redis |
+| Rate limiting | Landing page | Sliding-window per-IP middleware |
+| Constant-time API key | Outbox endpoints | `X-Api-Key` compared with `CryptographicOperations.FixedTimeEquals` |
+| Swagger gating | Landing page + Notification | `ENABLE_SWAGGER` flag + HTTP basic auth; no fallback creds |
+| File upload validation | Landing page | Type allowlist, size cap, filename sanitization |
+| CSRF / Origin policy | Landing page | ApiPilot origin policy; `AllowMissingOrigin=true` for non-browser clients (Postman/curl/mobile) — JWT uses `Authorization` header, not cookies, so no ambient-authority CSRF risk |
+| Analytics/health restriction | Landing page | Sensitive endpoints restricted |
+| `.env` hygiene | All services | `.env` gitignored; no secrets committed; UTF-8 (no BOM) |
+
+> **Production checklist:** rotate `INTER_SERVICE_API_KEY` and `SWAGGER_ADMIN_PASSWORD`, set `ENABLE_SWAGGER=false` (or strong creds), update `CORS_ALLOWED_ORIGINS` to the real frontend domain, and ensure `ASPNETCORE_ENVIRONMENT=Production`.
+
+---
+
 # 🔧 Troubleshooting
 
 ## ⚠️ Common Issues
@@ -482,7 +564,7 @@ npx @openapitools/openapi-generator-cli generate \
 | ❌ Database connection fails | Check Neon/PostgreSQL is running |
 | 🔐 JWT token invalid         | Verify `JWT_SECRET` in `.env`    |
 | ⚡ Redis connection refused  | Run `docker-compose up -d redis` |
-| 📨 RabbitMQ not working      | Check port `5672` is open        |
+| 📨 Outbox not delivering     | Check `INTER_SERVICE_API_KEY` matches across services; notification-service polls `/api/v1/outbox/pending` |
 | 🗄️ Migration errors          | Run `dotnet ef database update`  |
 
 ---

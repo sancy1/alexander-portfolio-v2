@@ -454,7 +454,7 @@ ADMIN_MASTER_KEY=SUPER_SECRET_ADMIN_KEY_2024
 
 | Service         | Language      | Port | Database   | Status      |
 | --------------- | ------------- | ---- | ---------- | ----------- |
-| 🔐 Auth Service | C# .NET 9     | 5000 | PostgreSQL | ✅ Complete |
+| 🔐 Auth Service | C# .NET 10    | 5000 | PostgreSQL | ✅ Complete |
 | 🌐 API Gateway  | NGINX         | 80   | -          | ✅ Complete |
 | 📝 Blog Service | Ruby on Rails | 3000 | MongoDB    | ⏳ Planned  |
 | 🤖 AI Service   | FastAPI       | 8000 | PostgreSQL | ⏳ Planned  |

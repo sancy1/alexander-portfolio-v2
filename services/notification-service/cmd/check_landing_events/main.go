@@ -33,7 +33,7 @@ func main() {
 	}
 
 	fmt.Println("Connected to database successfully")
-	fmt.Println("\n=== Checking Landing-Page-Service Events ===\n")
+	fmt.Println("\n=== Checking Landing-Page-Service Events ===")
 
 	// Query all landing-page-service events
 	rows, err := db.Query(`

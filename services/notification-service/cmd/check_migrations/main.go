@@ -31,7 +31,7 @@ func main() {
 	}
 
 	fmt.Println("Connected to database successfully")
-	fmt.Println("\n=== Checking Migration Status ===\n")
+	fmt.Println("\n=== Checking Migration Status ===")
 
 	// Check if events table exists
 	var eventsTableExists bool

@@ -29,6 +29,9 @@ public abstract class IntegrationTestBase : IAsyncLifetime
     /// <summary>The test API key used by the app and by SetApiKeyHeader.</summary>
     protected const string TestApiKey = "test-key";
 
+    /// <summary>Test JWT signing key (>=32 chars) required by Program.cs fail-fast validation.</summary>
+    private const string TestJwtSecret = "test-jwt-secret-key-for-integration-tests-only-32chars";
+
     /// <summary>The real application under test.</summary>
     protected readonly WebApplicationFactory<Program> Factory;
 
@@ -50,6 +53,9 @@ public abstract class IntegrationTestBase : IAsyncLifetime
             {
                 builder.UseSetting("DATABASE_URL", Postgres.GetConnectionString());
                 builder.UseSetting("InterService__ApiKey", TestApiKey);
+                builder.UseSetting("Jwt__Key", TestJwtSecret);
+                builder.UseSetting("Jwt__Issuer", "auth-service");
+                builder.UseSetting("Jwt__Audience", "portfolio-api");
             });
     }
 
@@ -59,6 +65,7 @@ public abstract class IntegrationTestBase : IAsyncLifetime
         await Postgres.StartAsync();
         Environment.SetEnvironmentVariable("DATABASE_URL", Postgres.GetConnectionString());
         Environment.SetEnvironmentVariable("InterService__ApiKey", TestApiKey);
+        Environment.SetEnvironmentVariable("JWT_SECRET", TestJwtSecret);
         Client = Factory.CreateClient();
         await EnsureSchemaAsync();
     }

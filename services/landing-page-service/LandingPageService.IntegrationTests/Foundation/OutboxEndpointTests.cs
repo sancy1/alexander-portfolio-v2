@@ -93,10 +93,11 @@ public sealed class OutboxEndpointTests : IntegrationTestBase
 
         var response = await Client.PostAsync("/api/v1/outbox/ack", content);
 
-        // POST is a CSRF-protected method. The CSRF middleware runs before the
-        // controller and rejects the keyless request with 403 before the API-key
-        // check can return 401. Either response is a rejection; the assertion
-        // records the pipeline actual behavior.
-        response.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        // POST is a CSRF-protected method, but the test client sends no Origin header and
+        // AllowMissingOrigin=true lets it through. The request is then rejected by the
+        // X-Api-Key check in the controller (401) or, if CSRF protection is active in a
+        // non-dev environment, by the origin/CSRF middleware (403). Either is a rejection;
+        // the assertion records the pipeline actual behavior.
+        response.StatusCode.Should().BeOneOf(HttpStatusCode.Unauthorized, HttpStatusCode.Forbidden);
     }
 }

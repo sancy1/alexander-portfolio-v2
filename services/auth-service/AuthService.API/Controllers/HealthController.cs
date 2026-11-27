@@ -7,8 +7,6 @@ using Microsoft.Extensions.Logging;
 using System;
 using System.Threading.Tasks;
 using AuthService.Infrastructure.Persistence;
-using AuthService.Infrastructure.Messaging.RabbitMQ;
-using RabbitMQ.Client;
 
 namespace AuthService.API.Controllers;
 
@@ -55,37 +53,25 @@ public sealed class HealthController : ControllerBase
     }
 
     /// <summary>
-    /// Test RabbitMQ connection dynamically using modern async scopes
+    /// Lightweight dependency check for the HTTP-based inter-service model.
     /// </summary>
-    [HttpGet("test/rabbitmq")]
-    public async Task<IActionResult> TestRabbitMQ()
+    [HttpGet("test/dependencies")]
+    public async Task<IActionResult> TestDependencies()
     {
         try
         {
-            var rabbitMQSettings = _serviceProvider.GetService<IOptions<RabbitMQSettings>>();
-            if (rabbitMQSettings?.Value == null)
+            var canConnect = await _dbContext.Database.CanConnectAsync();
+            return Ok(new
             {
-                return Ok(new { status = "unconfigured", message = "RabbitMQ not configured" });
-            }
-
-            var factory = new ConnectionFactory
-            {
-                HostName = rabbitMQSettings.Value.HostName,
-                Port = rabbitMQSettings.Value.Port,
-                UserName = rabbitMQSettings.Value.UserName,
-                Password = rabbitMQSettings.Value.Password,
-                VirtualHost = rabbitMQSettings.Value.VirtualHost,
-                Ssl = rabbitMQSettings.Value.UseSsl ? new SslOption { Enabled = true, ServerName = rabbitMQSettings.Value.HostName } : null
-            };
-
-            await using var connection = await factory.CreateConnectionAsync();
-            await using var channel = await connection.CreateChannelAsync();
-            
-            return Ok(new { status = "healthy", message = "RabbitMQ connection successful" });
+                status = canConnect ? "healthy" : "degraded",
+                message = "Auth service dependencies checked successfully",
+                database = canConnect ? "connected" : "disconnected",
+                timestamp = DateTime.UtcNow
+            });
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "RabbitMQ connectivity test failed");
+            _logger.LogError(ex, "Dependency connectivity check failed");
             return StatusCode(500, new { status = "unhealthy", error = ex.Message });
         }
     }

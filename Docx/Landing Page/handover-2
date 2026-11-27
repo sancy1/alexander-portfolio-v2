@@ -1,0 +1,1399 @@
+HANDOVER — alexander-portfolio-v2
+I will write this to:
+
+text
+C:\Users\HP\Desktop\alexander-portfolio-v2\HANDOVER — Portfolio v2 (2026-10-03).md
+Note the filename contains an em dash. A .md doc file is not a source file, so non-ASCII is not forbidden by the source-file rule — but I will not use an em dash anyway, to stay consistent. The filename will be:
+
+text
+HANDOVER_Portfolio_v2_2026-10-03.md
+at the repo root.
+
+Here is the content. Read it before approving the write. If anything is wrong, correct it — this document must be the truth, not my version of it.
+
+The Document
+markdown
+
+# HANDOVER — alexander-portfolio-v2
+
+Status: living document. Updated as the project progresses.
+Author of this revision: engineering session, 2026-10-03.
+Audience: a developer joining with zero prior knowledge.
+
+This document is the single place a new engineer reads first. It contains:
+
+1. What the project is and how it is structured.
+2. The current state of each service.
+3. How the services communicate.
+4. The discipline that governs all work.
+5. The findings register.
+6. The planned architecture change (notification as hub).
+7. The exact files a new developer must read before writing code.
+8. The database schemas as they stand.
+
+Every claim in this document was verified against an artifact, a machine output,
+or a file read in the authoring session. Where a claim is an inference rather than
+a verified fact, it is marked INFERENCE. Where a fact is unknown, it is marked
+UNKNOWN. Do not silently upgrade an INFERENCE or an UNKNOWN to a fact.
+
+---
+
+## PART 1 - THE PROJECT AT 30,000 FEET
+
+### 1.1 What this project is
+
+A portfolio website built as a set of microservices. The user-facing site shows a
+developer's portfolio - intro, about, story, projects, blog, contact. Behind the
+scenes the site is not one application. It is several independent services that
+talk to each other over HTTP.
+
+### 1.2 Services - current state
+
+| Service              | Language      | State                                        | Purpose                                            |
+| -------------------- | ------------- | -------------------------------------------- | -------------------------------------------------- |
+| auth-service         | C# / .NET 10  | Built, running, emits events                 | Users, registration, login, OAuth, JWT             |
+| notification-service | Go / Gin      | Built, running, consumes and produces events | Consumes events, creates user-facing notifications |
+| landing-page-service | C# / .NET 10  | Under construction (Phase 0)                 | Renders portfolio content                          |
+| blog-service         | not yet built | empty directory                              | Future                                             |
+| ai-service           | not yet built | empty directory                              | Future                                             |
+
+### 1.3 Repository layout
+
+The monorepo is `alexander-portfolio-v2`.
+
+    alexander-portfolio-v2/
+    ├── .nx/                          (Nx build-cache - not source)
+    ├── api-gateway/                  (Nginx reverse proxy: Dockerfile, nginx.conf)
+    ├── frontend-client/              (React app - not yet populated)
+    ├── services/
+    │   ├── auth-service/
+    │   ├── notification-service/
+    │   ├── landing-page-service/
+    │   ├── blog-service/             (empty)
+    │   └── ai-service/               (empty)
+    ├── shared/
+    │   └── event-schemas/            (JSON Schema for events)
+    ├── docker/
+    ├── docker-compose.yml
+    └── .gitignore
+
+Working path on the current developer's machine:
+`C:\Users\HP\Desktop\alexander-portfolio-v2`
+
+### 1.4 Database - one database, multiple schemas
+
+All services share ONE PostgreSQL database, hosted on Neon.
+
+Each service owns its own SCHEMA inside that database:
+
+| Service              | Schema it owns | What it stores                              |
+| -------------------- | -------------- | ------------------------------------------- |
+| auth-service         | public         | Users, admins, auth outbox                  |
+| notification-service | notification   | Notifications, routing config, inbox/outbox |
+| landing-page-service | landing_page   | Portfolio content, landing outbox/inbox     |
+
+**Golden rules of schema isolation:**
+
+1. One service = one schema. Never write to another service's schema.
+2. Never JOIN across schemas. Cross-service data flows over HTTP, not SQL.
+3. Never add cross-schema foreign keys. A UUID from another service is a bare UUID.
+
+The Neon connection string is in each service's `.env` as `DATABASE_URL`. It is
+the SAME database for all three services. Confirmed by the identical DATABASE_URL
+value in auth-service's and landing-page-service's `.env` files.
+
+---
+
+## PART 2 - HOW THE SERVICES COMMUNICATE (THE OUTBOX PATTERN)
+
+This is the most important concept in the project. Read it twice.
+
+### 2.1 No message broker
+
+There is NO Kafka, NO RabbitMQ, NO broker of any kind. The database IS the queue;
+HTTP is the transport. The pattern is the Distributed REST Transactional Outbox
+Pattern.
+
+Every service that emits events has an `outbox_messages` table. Every service that
+consumes events has an `inbox_messages` table.
+
+### 2.2 The full round-trip - verified example
+
+The following sequence was OBSERVED, not theorized, on 2026-10-03:
+
+1. A user logged in to auth-service (via Postman).
+2. auth-service, inside the same database transaction as the login, inserted a
+   row into `public."OutboxMessages"` with event_type = 'admin.loggedin' and
+   ProcessedAt = NULL.
+3. Both notification-service and landing-page-service poll auth-service's
+   `/api/outbox/pending` endpoint every ~10 seconds.
+4. The first poller to fetch the row and ACK it causes auth-service to set
+   ProcessedAt - the row is then never served again.
+5. The consumer that received it:
+   - inserts it into its own inbox_messages (dedup on event_id),
+   - dispatches it to a handler (if one is registered),
+   - marks the inbox row processed,
+   - POSTs to auth-service's `/api/outbox/ack` with the event id.
+
+Observed outcomes on 2026-10-03:
+
+- notification-service consumed and processed `admin.loggedin`, rendering a
+  notification of type `security_alert` to the user.
+- landing-page-service consumed 5 events in total: `admin.loggedin` (twice),
+  `admin.profile.updated` (twice), `admin.loggedout` (once). It marked all 5
+  processed and logged "No handler registered for event type X; skipping"
+  (because Phase 0 registers zero handlers).
+
+### 2.3 THE ARCHITECTURAL FINDING - competing consumers, no fan-out
+
+**This is critical and must not be lost.**
+
+auth-service's outbox has a SINGLE `ProcessedAt` / `IsProcessed` flag per row.
+Multiple consumers (notification-service AND landing-page-service) poll the SAME
+`/api/outbox/pending` endpoint. The FIRST consumer to poll and ACK wins the row;
+the others never see it.
+
+**Consequence:** landing-page-service did NOT receive most auth events. Only 5 of
+176 rows reached landing-page-service's inbox. The other 171 had already been
+consumed and ACKed by notification-service before landing's poller started.
+
+This is NOT a bug in the code. It is a design constraint of the current schema.
+
+The owner has decided that notification-service is the app's FINAL AUTHORITATIVE
+service - the single hub that consumes from every producer and is consumed by
+every other service. See Part 6 for the planned architecture change that resolves
+this finding.
+
+### 2.4 The event envelope
+
+Every event wraps its domain data in this envelope. camelCase. ISO-8601 UTC.
+
+    {
+      "eventId":       "e5f6a7b8-...",
+      "eventType":     "admin.loggedin",
+      "sourceService": "auth-service",
+      "timestamp":     "2026-10-03T08:41:14.8171889Z",
+      "version":       "1.0",
+      "userId":        "11adabcd-...",
+      "userType":      "admin",
+      "priority":      "normal",
+      "correlationId": null,
+      "causationId":   null,
+      "payload":       { ... }
+    }
+
+The observed auth-service events carry 10 of these 11 fields - auth-service's
+`EventEnvelope<TPayload>` does NOT have `priority`. **landing-page-service's
+envelope is a deliberate superset: it adds `priority`.** See Part 7.
+
+### 2.5 The wire format - exactly 5 fields
+
+The `/pending` endpoint returns exactly 5 fields per message. Adding a 6th field
+breaks the Go consumer.
+
+    {
+      "messages": [
+        {
+          "id":         "e5f6a7b8-...",
+          "eventType":  "admin.loggedin",
+          "routingKey": "admin.loggedin",
+          "payload":    "{\"eventId\":\"...\", ... }",
+          "createdAt":  "2026-10-03T08:41:21.275571+00"
+        }
+      ],
+      "count": 1
+    }
+
+**Crucial:** `id` here is the EVENT ID, not the row primary key. The Go consumer
+uses it as the dedup key when inserting into its inbox.
+
+**Crucial:** `payload` is a STRING, not a nested JSON object. This matches
+auth-service's wire format exactly.
+
+### 2.6 Authentication between services
+
+Outbox endpoints (`/pending`, `/ack`) are protected by a shared API key sent as
+the header `X-Api-Key`. Each service reads its own `.env` for the key
+(`InterService__ApiKey`). All services use the SAME key.
+
+**auth-service's route:** `GET /api/outbox/pending` (no `/v1/`).
+**landing-page-service's route:** `GET /api/v1/outbox/pending` (with `/v1/`).
+**These differ. Do not "correct" one to match the other.** They are what they are.
+
+### 2.7 The rule you never break
+
+**Every mutation writes exactly one outbox row, inside the same database
+transaction as the domain change that triggered it, before the mutation is
+considered successful.**
+
+If a controller can commit a domain change without also committing an outbox row,
+the implementation is wrong. They succeed or fail together.
+
+---
+
+## PART 3 - THE TWO LIBRARIES
+
+landing-page-service uses two libraries from the same author. They are
+complementary and do not overlap.
+
+### 3.1 ApiPilot - the inbound boundary
+
+**Packages:** ApiPilot.Core, ApiPilot.AspNetCore, ApiPilot.Security. Installed:
+version 1.0.6.
+
+**What it does:**
+
+- Response envelope `{ success, data, message, meta }` on success,
+  `{ success, error: { code, message, fields }, meta }` on error.
+- Stable error codes: `VALIDATION_ERROR`, `AUTHENTICATION_REQUIRED`, `FORBIDDEN`,
+  `CSRF_HEADER_MISSING`, `CSRF_TOKEN_INVALID`, `CSRF_TOKEN_EXPIRED`,
+  `CSRF_ORIGIN_REJECTED`, `RESOURCE_NOT_FOUND`, `CONFLICT`, `RATE_LIMITED`,
+  `INTERNAL_ERROR`, `CONFIGURATION_ERROR`, `NOT_ACCEPTABLE`,
+  `UNSUPPORTED_MEDIA_TYPE`.
+- Correlation IDs (header `X-Request-Id` by default).
+- Validation envelope with `error.fields`.
+- CSRF protection (two-credential model, uses ASP.NET Core Data Protection).
+- Cookie profiles, Origin policy, Fetch Metadata.
+- OpenAPI emitter (repository-owned; no Swashbuckle, no NSwag needed, but they may
+  coexist).
+- Rate-limit rejection adapter.
+
+**What it does NOT do:** retry, circuit breaker, idempotency, database access,
+business logic, JWT issuance.
+
+**Key facts learned from the 1.0.6 XML:**
+
+- `AddApiPilot(IServiceCollection)` returns a fluent `ApiPilotBuilder`; each
+  `Configure*` call activates one concern.
+- The individual `AddApiPilot*` extensions each activate one concern directly.
+- `AddApiPilotCsrf` requires `IDataProtectionProvider`. The application must
+  register it - `builder.Services.AddDataProtection();`. ApiPilot does NOT
+  register Data Protection itself.
+- `MapApiPilotOpenApi()` maps the OpenAPI document at
+  `ApiPilotOpenApiOptions.DocumentPath` - default `/openapi/v1.json`.
+- `UseApiPilotContentNegotiation()` exists in 1.0.6 and must run after the
+  correlation and exception middleware.
+
+### 3.2 Portfolio.Resilience - the outbound pipeline
+
+**Package:** Portfolio.Resilience. Installed: version 0.8.2.
+
+**What it does:**
+
+- Named policies: retry (transient only, exponential backoff + jitter), circuit
+  breaker, timeout, rate limiter, bulkhead, hedging, fallback, logging.
+- `IResilienceExecutor.ExecuteAsync<T>(policyName, operation, fallback,
+idempotencyKey, timeBudgetMs, ct)` - and a non-generic overload.
+- `AddPortfolioResilience(Action<ResilienceBuilder>)` - registration.
+- `ResilienceBuilder.AddPolicy(name, Action<PolicyDefinition>)`,
+  `.UseDefaultPolicy(...)`, `.AddLogSink(...)`, `.AddMetricSink(...)`.
+- `PolicyDefinition` exposes `.Name`, `.Retry`, `.Circuit`, `.Timeout`,
+  `.Fallback`, `.Logging`, `.RateLimiter`, `.Bulkhead`, `.Hedging`.
+- `RetryOptions`: `MaxAttempts`, `BaseDelayMs`, `MaxDelayMs`, `JitterRatio`,
+  `RetryOnPermanent`.
+- `CircuitOptions`: `FailureThreshold`, `OpenDurationSeconds`,
+  `SuccessThreshold`, `OnlyCountTransient`.
+- `TimeoutOptions`: has a `TimeoutMs` property (the library's own XML example
+  uses `p.Timeout.TimeoutMs = 5000`), although the XML doc does not emit a `P:`
+  member for it.
+- Correlation: `CorrelationContext.CurrentId`, `AsyncLocalCorrelationAccessor`,
+  `ICorrelationAccessor`.
+- `ResilienceException` lives in namespace **`Portfolio.Resilience.Errors`**.
+- `IResilienceExecutor` lives in namespace **`Portfolio.Resilience.Abstractions`**.
+
+**What it does NOT do:** own-database queries. EF Core's `EnableRetryOnFailure`
+handles those.
+
+### 3.3 Where each library is used
+
+- **Inbound HTTP (requests arriving at landing's controllers)** - ApiPilot.
+- **Outbound HTTP (calls leaving landing)** - Portfolio.Resilience.
+- **landing's own database queries** - EF Core's built-in retry, not either
+  library.
+
+**In landing-page-service today:**
+
+- ApiPilot is registered in `Program.cs` (Phase 0.2). Middleware is wired
+  (Phase 0.3). OpenAPI title is set (Phase 0.14).
+- Portfolio.Resilience registers three policies in `Program.cs` (Phase 0.4):
+  `neon-database`, `auth-service-outbox`, `imagekit-api`. Only
+  `auth-service-outbox` is used today - by the poller.
+
+---
+
+## PART 4 - THE DISCIPLINE
+
+Every rule here exists because a defect was paid for. Follow them or you will
+reproduce defects the project has already paid for.
+
+### 4.1 The two laws
+
+**Law 1 - Read before write.** Before writing any file, read its complete current
+content. Never write against a mental model of a file.
+
+**Law 2 - Verify after write, and report honestly.** After every write, re-read
+the file. After every build or test, read the actual output. Report what the
+machine confirms - not what you expected.
+
+### 4.2 The ten principles
+
+1. The repository is the truth. Plans and docs are claims, checked against the
+   code.
+2. The compiler and the tests are the authority. A green checkmark you did not
+   see is not proof.
+3. One change, one verification, one report.
+4. Every rule was paid for.
+5. Name what you do not know. A guess is not a fact.
+6. The artifact and the document must agree.
+7. Honest findings. Every divergence gets an ID and a phase. No "later."
+8. Preserve what you did not intend to change. Byte-for-byte.
+9. Reproducibility over speed.
+10. The next engineer is a stranger.
+
+### 4.3 The PowerShell discipline
+
+**The canonical write pattern** - every write:
+
+1. Directory guard - ensure the parent directory exists.
+2. Content-aware idempotence guard - skip if the change is already present.
+3. Full content as a plain array literal - one line per element.
+4. Write with `[System.IO.File]::WriteAllLines($path, $lines, $utf8)` where
+   `$utf8 = [System.Text.UTF8Encoding]::new($false)` - **no BOM**.
+5. Verify by re-reading: line count, byte count, **non-ASCII byte count (must be
+   0 for source and docs)**, and sentinel content.
+
+**The anchor rule** - when splicing into a large file:
+
+- The anchor is the exact string at the exact index, read immediately before the
+  write.
+- Never derive the index from a line number in an earlier read.
+- Never anchor on a phrase you remember.
+- Never anchor on a blank line.
+- Assert the content at the index, not just the index.
+
+**The BEFORE/AFTER non-ASCII check.** Every write block must print the non-ASCII
+byte count BEFORE the write and AFTER. This distinguishes "I introduced a non-
+ASCII byte" from "the file already had one." Learned the hard way - twice - when
+em dashes and a BOM were found in source files.
+
+**The em-dash trap.** In PowerShell single-quoted strings, an em dash (`-`, three
+UTF-8 bytes `0xE2 0x80 0x94`) is a non-ASCII byte. **Never use em dashes in
+comments or string literals that go into source files.** Use ASCII hyphen `-`.
+Same for smart quotes and ellipsis characters.
+
+**The BOM trap.** Files created by some tools carry a UTF-8 BOM (three bytes
+`0xEF 0xBB 0xBF` at offset 0). The `WriteAllLines` with `UTF8Encoding($false)`
+never writes a BOM. If a source file already has one, a full rewrite removes it.
+
+**The file-lock trap.** If the app is running, the compiler cannot overwrite the
+output DLLs. `dotnet build` fails with `MSB3026`/`MSB3027`/`MSB3021`. **Stop the
+app (Ctrl+C) before building.** This is not a code defect - do not diagnose it as
+one.
+
+**The closing statement.** Every PowerShell script ends with
+`Write-Host ('SCRIPT COMPLETE: ' + (Get-Date).ToString('s'))`. If it does not
+print, the script was truncated.
+
+### 4.4 The findings discipline
+
+Every divergence - between the code and the docs, the docs and the reference, the
+reference and the runtime - gets recorded. Every finding has an ID and a phase.
+No "later." No "for now." An orphan deferral is a defect.
+
+### 4.5 The startup-verification rule (earned in this project)
+
+**A build-green is NOT startup-green.** A DI-graph defect - a missing service
+registration - compiles fine and crashes at startup. The Data Protection crash,
+the `IHttpClientFactory` crash, and the `AUTH_SERVICE_URL` missing-key warning all
+proved this.
+
+**Rule:** every sub-phase that adds a DI-registered type or changes startup must
+end with a RUNTIME smoke test, not just a build. For every constructor dependency
+of a newly registered service, confirm the dependency is registered:
+`AddHttpClient`, `AddDataProtection`, `AddAuthentication`, `AddAuthorization`,
+`AddPortfolioResilience`, `AddApiPilotCorrelation`, etc.
+
+---
+
+## PART 5 - THE FINDINGS REGISTER
+
+Every finding recorded during development of landing-page-service Phase 0. The
+new developer must read this register before touching any code.
+
+### From the pre-existing documentation (inherited)
+
+- **F-006** - landing-page-service described as Rails in some documents but is
+  C# / .NET 10.
+- **F-007** - the Outbox Design claims notification-service uses an `is_processed`
+  boolean; it actually uses a `status` string. **Confirmed by reading:** landing's
+  outbox uses `is_processed` boolean (DDL script 021); notification's outbox
+  (Go) uses a `Status` string. The two differ; both are correct for their service.
+- **F-010** - `source_service` column exists in the landing design but not in the
+  reference tables. **Confirmed:** landing's `inbox_messages` and `outbox_messages`
+  both have `source_service`; auth-service's `OutboxMessage` does not.
+- **F-035** - a line-count prediction error by the author (not a code defect).
+
+### Findings from this session
+
+- **Handover claim vs machine (ApiPilot):** the handover Part 7.2 claimed
+  ApiPilot 1.0.6 was installed. It was NOT in any `.csproj` when first probed.
+  It was installed during Phase 0.1. The claim is now true; it was false before.
+- **NuGet cache:** initially held ApiPilot 1.0.3 and 1.0.5, not 1.0.6. 1.0.6 was
+  downloaded during 0.1.
+- **Pre-existing NU1903 warnings:** `System.Security.Cryptography.Xml 9.0.0`
+  carries 8 known high-severity advisories. Transitive. Deferred.
+- **CS8604 warning:** `Program.cs` line 130 (originally 123) - `redisHost` may be
+  null in `configOptions.EndPoints.Add(redisHost, redisPort)`. Pre-existing.
+- **Swashbuckle present and kept:** the plan originally said to remove it. The
+  owner directed keeping BOTH Swashbuckle and ApiPilot's OpenAPI. Both coexist.
+- **Redis retained:** the plan originally said Phase 0.8 removes Redis entirely.
+  The owner directed keeping it. Only the secret-print was removed.
+- **Secret print (removed in 0.8):** `Program.cs` printed the first 6 characters
+  of `REDIS_PASSWORD` on every startup. Removed.
+- **`ApiPilot` "content negotiation" claim:** an early review said
+  `UseApiPilotContentNegotiation` does not exist in 1.0.6. The XML proved it DOES
+  exist. Included in the middleware chain.
+- **`ResilienceBuilder.Configuration` does not exist:** an approved correction
+  used `b.Configuration["DB_STARTUP_MAX_RETRIES"]`. The XML probe proved there is
+  no `Configuration` property. The 0.4 write captures `builder.Configuration` in
+  a closure instead.
+- **`TimeoutOptions.TimeoutMs`:** the XML doc lists no properties, but the
+  library's own example uses it. Used.
+- **Data Protection missing (fixed):** `AddApiPilotCsrf` requires
+  `IDataProtectionProvider`; the app crashed at startup until
+  `builder.Services.AddDataProtection()` was added.
+- **Non-ASCII in `Program.cs` (fixed):** an em dash was introduced in a comment;
+  replaced with a hyphen.
+- **Non-ASCII in `AppDbContext.cs` (fixed):** a pre-existing em dash in the
+  header comment; replaced.
+- **UTF-8 BOM in `DatabaseStartupVerifier.cs` (fixed):** a pre-existing BOM was
+  found; the 0.7 rewrite removed it.
+- **`IHttpClientFactory` missing (fixed):** `AuthInboxPollerJob` declared
+  `IHttpClientFactory` in its constructor but `AddHttpClient()` was never called.
+  The app crashed at startup. Fixed by adding the registration.
+- **`AUTH_SERVICE_URL` missing from `.env`:** the poller's diagnostic proved the
+  key was not in configuration. The owner added `AUTH_SERVICE_URL=http://localhost:5000`
+  to `.env` and restarted. Fixed.
+- **Competing-consumers finding (Part 2.3):** auth-service's outbox has a single
+  processed flag; multiple consumers race for the same rows; landing received only
+  5 of 176 events. Architectural, not a code defect. Resolution planned (Part 6).
+- **Handover reference list error:** the handover's Part D.2 lists two
+  notification-service repo files (`inbox_repo.go`, `outbox_repo.go`) that do not
+  exist on disk. The reference count is 10 extant files, not 12.
+- **Log noise:** `DatabaseConnectionManager` and `EventHandlerRegistry` log an
+  Information line per tick because the poller's scope re-resolves them. Behavior
+  is correct; the fix is to change those two log lines to Debug. Deferred.
+
+---
+
+## PART 6 - THE PLANNED ARCHITECTURE CHANGE (notification as hub)
+
+This is the single largest planned change. It must be implemented before Phase 1
+of landing-page-service adds business logic that depends on seeing every auth
+event.
+
+### 6.1 The problem being solved
+
+Current: auth-service's outbox has a single processed flag. notification-service
+and landing-page-service both poll it and race. Each event reaches only ONE
+consumer. landing-page-service missed 171 of 176 events.
+
+### 6.2 The chosen solution - notification as the hub
+
+**Auth-service is NOT touched.** Its schema, its outbox, its endpoints stay as
+they are.
+
+**notification-service becomes the event broker.**
+
+    auth-service  ──outbox──▶  notification-service
+                                       │
+                                       ├──outbox──▶  landing-page-service
+                                       ├──outbox──▶  blog-service (future)
+                                       └──outbox──▶  ai-service (future)
+
+Only notification-service consumes auth-service's outbox.
+Every other service consumes notification-service's outbox.
+Notification is bidirectionally capable - it consumes from every producer and is
+consumed by every consumer.
+
+### 6.3 The critical requirement - fan-out in notification
+
+notification-service's own outbox MUST use per-consumer processed tracking. The
+current single-flag schema would recreate the same race one level down.
+
+**Recommended schema:** a child table
+
+    notification.outbox_message_consumers (
+        outbox_message_id  uuid  NOT NULL REFERENCES notification.outbox_messages(id),
+        consumer_id        varchar(50) NOT NULL,   -- 'landing-page-service', etc.
+        processed_at       timestamptz,
+        error              text,
+        PRIMARY KEY (outbox_message_id, consumer_id)
+    )
+
+`/api/outbox/pending?consumer=X` returns rows where the consumer X row is missing
+or processed_at IS NULL. `/api/outbox/ack` inserts/updates the caller's row.
+
+**This schema decision is recorded here and must be confirmed before the Go work
+starts.** It was recommended, not yet approved.
+
+### 6.4 The work required (later - NOT Phase 0)
+
+**In notification-service (Go) - the heavy lifting:**
+
+1. Add the fan-out schema to notification's outbox.
+2. Change `/pending` to take `?consumer=X` and filter by that consumer's state.
+3. Change `/ack` to mark only the calling consumer's row.
+4. Relay: every auth event notification consumes must also be re-emitted into
+   notification's own outbox for downstream consumers.
+5. Add a second poller in notification pointed at landing-page-service's
+   `/api/v1/outbox/pending`.
+
+**In landing-page-service (small):**
+
+1. Repoint the poller from `AUTH_SERVICE_URL` to `NOTIFICATION_SERVICE_URL`.
+   Only the base URL changes. The poller body is unchanged.
+
+**In auth-service:** nothing.
+
+### 6.5 Latency and failure consequences (named deliberately)
+
+- **Latency:** today one hop (~10s). Under the hub, two hops (~20s worst case).
+  Acceptable at this scale.
+- **Failure:** if notification is down, landing receives no auth events.
+  Notification becomes a critical path. Acceptable at this scale.
+
+### 6.6 The governing principle
+
+**Notification-service is the app's final authoritative service.** It is the only
+place the UI asks for live updates. Every producer feeds it. Every other consumer
+reads from it. This is not a task; it is the architecture.
+
+---
+
+## PART 7 - LANDING-PAGE-SERVICE - CURRENT STATE
+
+### 7.1 What has been built (Phase 0)
+
+Status: **15 of 16 sub-phases closed.** Only 0.16 (test infrastructure) and
+0-TEST remain.
+
+| Sub-phase | What                                                                                                                | Status                          |
+| --------- | ------------------------------------------------------------------------------------------------------------------- | ------------------------------- |
+| 0.1       | Install ApiPilot 1.0.6 + query XML                                                                                  | DONE                            |
+| 0.2       | Register ApiPilot services; add `AddDataProtection()`                                                               | DONE                            |
+| 0.3       | ApiPilot middleware chain; keep Swagger                                                                             | DONE                            |
+| 0.4       | Register 3 Portfolio.Resilience policies                                                                            | DONE                            |
+| 0.5       | `SearchPath=landing_page,public` in DatabaseConnectionManager                                                       | DONE                            |
+| 0.6       | `HasDefaultSchema("landing_page")` in AppDbContext                                                                  | DONE                            |
+| 0.7       | Rewrite DatabaseStartupVerifier to use `IResilienceExecutor`                                                        | DONE                            |
+| 0.8       | Remove secret print (Redis otherwise retained)                                                                      | DONE                            |
+| 0.9       | OutboxMessage entity, EventEnvelope, IOutboxEmitter, OutboxEmitter, EF config, DbSet, ICorrelationContext + adapter | DONE                            |
+| 0.10      | InboxMessage entity, IInboxProcessor, InboxProcessor, EF config, DbSet                                              | DONE                            |
+| 0.11      | OutboxMessageDto, AcknowledgeRequest, OutboxController (/pending, /ack)                                             | DONE                            |
+| 0.12      | AuthInboxPollerJob                                                                                                  | DONE                            |
+| 0.13      | API-key filter                                                                                                      | SKIPPED (inline check retained) |
+| 0.14      | ApiPilot OpenAPI title set; Swashbuckle + ApiPilot coexist                                                          | DONE                            |
+| 0.15      | IEventHandler, IEventHandlerRegistry, EventHandlerRegistry                                                          | DONE                            |
+| 0.16      | Test infrastructure                                                                                                 | NOT STARTED                     |
+| 0-TEST    | 8 foundation tests                                                                                                  | NOT STARTED                     |
+
+### 7.2 Project layout
+
+    services/landing-page-service/
+    ├── LandingPageService.API/           (C# ASP.NET Core Web API)
+    ├── LandingPageService.Application/   (contracts, interfaces)
+    ├── LandingPageService.Domain/        (entities)
+    ├── LandingPageService.Infrastructure/(EF, outbox, inbox, bg services, caching)
+    ├── LandingPageService.Tests/         (empty stub - leave untouched)
+    └── LandingPageService.slnx
+
+### 7.3 The files created in Phase 0
+
+**Domain layer:**
+
+- `LandingPageService.Domain\Entities\OutboxMessage.cs` - entity for
+  `landing_page.outbox_messages`.
+- `LandingPageService.Domain\Entities\InboxMessage.cs` - entity for
+  `landing_page.inbox_messages`.
+
+**Application layer:**
+
+- `LandingPageService.Application\Common\EventEnvelope.cs` - the 11-field
+  camelCase envelope. **This is a superset of auth-service's envelope: it has
+  `priority`; auth's does not.**
+- `LandingPageService.Application\Interfaces\ICorrelationContext.cs` - the
+  transport-neutral correlation abstraction.
+- `LandingPageService.Application\Interfaces\Messaging\IOutboxEmitter.cs`.
+- `LandingPageService.Application\Interfaces\Messaging\IInboxProcessor.cs`.
+- `LandingPageService.Application\Interfaces\Events\IEventHandler.cs`.
+- `LandingPageService.Application\Interfaces\Events\IEventHandlerRegistry.cs`.
+
+**Infrastructure layer:**
+
+- `LandingPageService.Infrastructure\Outbox\OutboxEmitter.cs`.
+- `LandingPageService.Infrastructure\Inbox\InboxProcessor.cs`.
+- `LandingPageService.Infrastructure\Events\EventHandlerRegistry.cs`.
+- `LandingPageService.Infrastructure\BackgroundServices\AuthInboxPollerJob.cs`.
+- `LandingPageService.Infrastructure\Persistence\Configurations\OutboxMessageConfiguration.cs`.
+- `LandingPageService.Infrastructure\Persistence\Configurations\InboxMessageConfiguration.cs`.
+
+**API layer:**
+
+- `LandingPageService.API\Adapters\ApiPilotCorrelationContext.cs`.
+- `LandingPageService.API\DTOs\OutboxMessageDto.cs` (the outbound 5-field wire shape).
+- `LandingPageService.API\DTOs\AcknowledgeRequest.cs`.
+- `LandingPageService.API\Controllers\OutboxController.cs`.
+
+**Edited files:**
+
+- `LandingPageService.API\Program.cs` - all registrations.
+- `LandingPageService.Infrastructure\Persistence\AppDbContext.cs` - schema + 2 DbSets.
+- `LandingPageService.Infrastructure\Persistence\DatabaseConnectionManager.cs` - SearchPath.
+- `LandingPageService.Infrastructure\Persistence\DatabaseStartupVerifier.cs` - rewritten.
+
+### 7.4 Key architectural decisions in landing
+
+- **Interfaces live in Application; implementations in Infrastructure.** The
+  dependency arrow points inward.
+- **`ICorrelationContext` bridges ApiPilot's `ICorrelationIdAccessor` to the
+  Application layer.** The adapter is at the API boundary. No Application or
+  Infrastructure code depends on ApiPilot.
+- **`OutboxEmitter` stages only - it never calls `SaveChangesAsync`.** The caller
+  commits inside `ExecuteInResilientTransactionAsync`. This is the mechanism that
+  enforces the "same transaction" rule.
+- **`InboxProcessor.InsertIfNotExistsAsync` uses raw SQL `ON CONFLICT (event_id)
+DO NOTHING RETURNING id`.** This is a standalone insert - it commits its own
+  write. The dedup is atomic and does not poison the EF change tracker.
+- **`InboxProcessor.MarkAsProcessedAsync(eventId, error, ct)`** - if `error` is
+  null, sets Processed = true, ProcessedAt = now. If `error` is not null,
+  increments RetryCount, sets Error, leaves Processed = false.
+- **The poller is singleton; its scoped dependencies (`IInboxProcessor`,
+  `IEventHandlerRegistry`) are resolved per tick through `IServiceScopeFactory`.**
+  This avoids the captive dependency on `AppDbContext`.
+- **ACK = acknowledgement of receipt, not of processing.** An event is ACKed to
+  the producer as soon as it is recorded in the inbox. If dispatch fails, the
+  inbox row stays unprocessed and is retried from the backlog on the next tick,
+  not by re-fetching from the producer.
+- **Dead-letter:** when `RetryCount > 5`, the poller calls
+  `MarkAsProcessedAsync(eventId, "dead-letter: max retries exceeded")`.
+
+### 7.5 Program.cs - the registration chain
+
+(Order matters for reading; DI resolution order does not.)
+
+- `builder.Services.AddControllers().AddApiPilotJson();`
+- `builder.Services.AddApiPilotCorrelation();`
+- `builder.Services.AddApiPilotExceptions();`
+- `builder.Services.AddApiPilotPagination();`
+- `builder.Services.AddDataProtection();` (required by AddApiPilotCsrf)
+- `builder.Services.AddApiPilotCsrf();`
+- `builder.Services.AddApiPilotCookies();`
+- `builder.Services.AddApiPilotOriginPolicy(o => o.Enabled = false);` (Phase 0;
+  revisit in Phase 1)
+- `builder.Services.AddApiPilotFetchMetadata();`
+- `builder.Services.AddApiPilotOpenApi(o => o.DocumentTitle = "Landing Page Service API");`
+- `builder.Services.AddEndpointsApiExplorer();`
+- `builder.Services.AddSwaggerGen();` (Swashbuckle kept - coexists with ApiPilot)
+- `builder.Services.AddPortfolioResilience(...)` with policies
+  `neon-database`, `auth-service-outbox`, `imagekit-api`.
+- `builder.Services.AddSingleton<IDatabaseConnectionManager, ...>();`
+- `builder.Services.AddSingleton<IDatabaseStartupVerifier, ...>();`
+- `builder.Services.AddSingleton<IRedisConnectionManager, ...>();` (Redis retained)
+- `builder.Services.AddSingleton<IRedisStartupVerifier, ...>();`
+- `builder.Services.AddScoped<ICorrelationContext, ApiPilotCorrelationContext>();`
+- `builder.Services.AddScoped<IOutboxEmitter, OutboxEmitter>();`
+- `builder.Services.AddScoped<IInboxProcessor, InboxProcessor>();`
+- `builder.Services.AddScoped<IEventHandlerRegistry, EventHandlerRegistry>();`
+- `builder.Services.AddHttpClient();`
+- `builder.Services.AddHostedService<AuthInboxPollerJob>();`
+- `builder.Services.AddDbContext<AppDbContext>(...)` with `UseNpgsql` and
+  `EnableRetryOnFailure`.
+
+Middleware order in the pipeline:
+
+- `app.UseApiPilotCorrelation();`
+- `app.UseApiPilotExceptions();`
+- `app.UseRouting();`
+- `app.UseApiPilotCsrfProtection();`
+- `app.UseApiPilotOriginPolicy();`
+- `app.UseApiPilotFetchMetadata();`
+- `app.UseApiPilotContentNegotiation();`
+- `app.UseSwagger();` (Swashbuckle - kept)
+- `app.UseSwaggerUI();`
+- `app.MapApiPilotCsrf();`
+- `app.MapControllers();`
+- `app.MapApiPilotOpenApi();`
+
+---
+
+## PART 8 - AUTH-SERVICE - WHAT IT IS AND HOW TO STUDY IT
+
+### 8.1 Purpose
+
+auth-service handles users: registration, login, OAuth, JWT issuance. It is
+producer-only - it emits events but consumes none. It uses schema `public`.
+
+### 8.2 Key files a new developer must read
+
+All paths are relative to `services/auth-service/`:
+
+    AuthService.API/Controllers/InterServiceOutboxController.cs
+    AuthService.API/Controllers/OutboxController.cs
+    AuthService.API/Program.cs
+    AuthService.API/Extensions/ServiceCollectionExtensions.cs
+    AuthService.API/Middleware/JwtMiddleware.cs
+    AuthService.Application/Common/OutboxHelper.cs
+    AuthService.Application/Common/EventEnvelope.cs
+    AuthService.Application/Common/JwtSettings.cs
+    AuthService.Domain/Entities/OutboxMessage.cs
+    AuthService.Domain/Enums/UserRole.cs
+    AuthService.Infrastructure/Persistence/Repositories/OutboxRepository.cs
+    AuthService.Infrastructure/Security/JwtGenerator.cs
+
+**The last four** (UserRole, JwtSettings, JwtMiddleware, JwtGenerator) are
+required reading before Phase 1 of landing - they tell you the exact role claim
+name and role value that auth-service issues.
+
+### 8.3 The outbox table
+
+Table: `public."OutboxMessages"` (PascalCase, quoted, in schema `public`).
+Key columns observed in code:
+
+- `Id` (uuid, PK)
+- `EventType` (varchar)
+- `RoutingKey` (varchar)
+- `Broker` (varchar)
+- `Payload` (text)
+- `CreatedAt` (timestamptz)
+- `ProcessedAt` (timestamptz, nullable)
+- `RetryCount` (int)
+- `Error` (text)
+- `IsProcessed` (bool, `[DatabaseGenerated(Computed)]`)
+
+**Note:** the outbox row's `Payload` is text, not jsonb (unlike landing's).
+
+### 8.4 Routes
+
+- `GET /api/outbox/pending?limit=N` - returns pending messages.
+- `POST /api/outbox/ack` - body `{ messageIds: [...] }`.
+- Both protected by `X-Api-Key`.
+- Both return PLAIN JSON objects, not the ApiPilot envelope.
+
+---
+
+## PART 9 - NOTIFICATION-SERVICE - WHAT IT IS AND HOW TO STUDY IT
+
+### 9.1 Purpose
+
+notification-service consumes events from other services and creates user-facing
+notifications. It is bidirectional: it consumes from auth-service and emits
+`notification.created`. It uses schema `notification`.
+
+### 9.2 Key files
+
+All paths are relative to `services/notification-service/`:
+
+    cmd/api/main.go
+    internal/application/workers/auth_outbox_ingestor.go
+    internal/application/services/event_processor.go
+    internal/application/services/rate_limiter.go
+    internal/application/services/template_renderer.go
+    internal/api/handlers/event_handler.go
+    internal/api/routes/routes.go
+    internal/domain/entities/inbox.go
+    internal/domain/entities/outbox.go
+    internal/infrastructure/messaging/repositories/inbox_repo.go  (see note)
+    internal/infrastructure/messaging/repositories/outbox_repo.go (see note)
+    internal/infrastructure/messaging/repositories/notification_repo.go
+    internal/config/config.go
+    migrations/001_init_notification_schema.sql
+    notification_schema.sql
+
+**Note on the two repo files:** the handover that came with the project listed
+`inbox_repo.go` and `outbox_repo.go` as reference files. When the developer
+tried to read them, they reported the files do not exist at the stated path. The
+new developer must confirm their actual location - check the tree listing in
+Part 12. The tree DOES list them at
+`internal/infrastructure/messaging/repositories/inbox_repo.go` and
+`outbox_repo.go`. **The tree and the on-disk state disagree. Verify before
+relying on either.**
+
+### 9.3 The inbox table
+
+Table: `notification.inbox_messages` (Go entity `InboxMessage`).
+Columns:
+
+- `id` (uuid, PK)
+- `event_id` (uuid, unique - the dedup key)
+- `event_type` (varchar 100)
+- `routing_key` (varchar 100)
+- `payload` (jsonb)
+- `received_at` (timestamptz)
+- `processed` (bool, default false)
+- `created_at` (timestamptz)
+
+Note: notification's inbox uses a `processed` boolean, not a status string. The
+`payload` is jsonb, not text.
+
+### 9.4 The consumer pattern (from auth_outbox_ingestor.go)
+
+- 10-second ticker.
+- `processInboxBacklog` runs first (drains unprocessed rows).
+- Then `fetchPendingMessages` from auth-service.
+- For each message: `InsertIfNotExists` (returns true if new, false if duplicate).
+  Whether inserted or duplicate, the event id is added to the ACK list.
+- Newly inserted messages are dispatched to the event processor.
+- After dispatch: ACK list is POSTed to auth-service.
+- A `SKIP:` prefix in an error marks a permanently-unprocessable event (e.g. no
+  user id) so it is marked processed rather than retried forever.
+
+### 9.5 The outbox table
+
+Table: `notification.outbox_messages` (Go entity `OutboxMessage`).
+Uses a `Status` string (e.g. `pending`), `MaxRetries`, `DeliveryGuarantee` - NOT
+a boolean. This is a documented divergence (F-007).
+
+### 9.6 Notification's event processor
+
+`event_processor.go` processes each event:
+
+1. Validate and extract userID.
+2. Idempotency check (Redis `SetNX` on `event:processed:{eventID}`, 7-day TTL).
+3. Fetch routing config from `notification.event_routing_config`.
+4. Parse payload.
+5. Check user preferences (muted services / types).
+6. Check quiet hours.
+7. Check rate limits.
+8. Render templates.
+9. Build notification entity.
+10. Save notification + create outbox record.
+11. Add to Redis inbox.
+12. Increment unread counter.
+
+**Note:** notification's event processor does NOT run steps 11 and 14 in a single
+transaction (a comment in an earlier version acknowledged this). Landing's
+`OutboxEmitter` must not copy that omission for landing's own producer side.
+
+---
+
+## PART 10 - THE DATABASE SCHEMAS
+
+### 10.1 auth-service - schema `public`
+
+**UNKNOWN in full.** The table name `public."OutboxMessages"` is confirmed by the
+auth-service code and by running the 176-row outbox query. The full `public`
+schema (Users, Admins, etc.) must be read from the database or auth-service's
+migrations.
+
+Landing-page-service does NOT need to read auth's tables. It only consumes auth's
+outbox over HTTP.
+
+### 10.2 notification-service - schema `notification`
+
+**UNKNOWN in full from this session.** The schema is defined in
+`services/notification-service/migrations/001_init_notification_schema.sql` and
+`notification_schema.sql`. The new developer must read those.
+
+Known tables (from code reads): `notification.inbox_messages`,
+`notification.outbox_messages`, `notification.event_routing_config`,
+`notification.notifications`, plus preferences, delivery, analytics, etc.
+
+### 10.3 landing-page-service - schema `landing_page`
+
+This schema is FULLY KNOWN from DDL scripts 001 through 021. 21 tables:
+
+| #   | Table                                                 | Group                  |
+| --- | ----------------------------------------------------- | ---------------------- |
+| 001 | (schema creation + `set_updated_at` trigger function) | -                      |
+| 002 | content_block_types                                   | Extensibility registry |
+| 003 | content_blocks                                        | Extensibility registry |
+| 004 | media_assets                                          | Supporting             |
+| 005 | media_variants                                        | Supporting             |
+| 006 | content_intro                                         | Content detail         |
+| 007 | content_identity                                      | Content detail         |
+| 008 | content_story                                         | Content detail         |
+| 009 | content_values                                        | Content detail         |
+| 010 | content_interest                                      | Content detail         |
+| 011 | content_passion                                       | Content detail         |
+| 012 | content_hobbies                                       | Content detail         |
+| 013 | content_beyond_code                                   | Content detail         |
+| 014 | content_quote                                         | Content detail         |
+| 015 | user_landing_config                                   | Supporting             |
+| 016 | slug_redirects                                        | Supporting             |
+| 017 | cleanup_queue                                         | Supporting             |
+| 018 | audit_log                                             | Audit                  |
+| 019 | (seed content_block_types with 9 types)               | -                      |
+| 020 | inbox_messages                                        | Infrastructure         |
+| 021 | outbox_messages                                       | Infrastructure         |
+
+**Key facts:**
+
+- Every mutable table has a `trg_*_updated_at` trigger calling
+  `landing_page.set_updated_at()`.
+- `inbox_messages` and `outbox_messages` are the only tables without
+  `updated_at` handling beyond what the DDL defines (`outbox_messages` HAS a
+  trigger; `inbox_messages` does NOT have `updated_at`).
+- Content detail tables reference `content_blocks` for shared lifecycle flags.
+- `content_blocks` has `is_active`, `is_archived`, `is_deleted`, timestamps,
+  and a `version` for optimistic locking. The content detail tables have
+  `is_active` and `version` but NOT `is_archived` / `is_deleted`.
+- `content_passion` has a CHECK `chk_passion_slogan_requires_media` requiring
+  `slogan IS NULL OR media_id IS NOT NULL`.
+- `content_story.parent_story_id` is a bare UUID - NO foreign key. Application
+  must validate.
+- `slug_redirects` has NO TTL / expiry column. The reviewer's earlier claim of a
+  90-day TTL is NOT reflected in the DDL. (Finding.)
+- `outbox_messages` has CHECK constraints:
+  - `broker = 'api'`
+  - `source_service = 'landing-page-service'`
+  - `(is_processed, processed_at)` consistency.
+- `inbox_messages` has CHECK: `(processed, processed_at)` consistency.
+- `media_assets` has `chk_media_duration` requiring duration only for videos.
+
+---
+
+## PART 11 - WHAT THE NEW DEVELOPER MUST DO NEXT
+
+### 11.1 Immediate: finish Phase 0
+
+- **0.16 - Test infrastructure.** Create `LandingPageService.API.Tests` and
+  `LandingPageService.IntegrationTests` projects. Add Testcontainers, xUnit,
+  Moq, FluentAssertions, coverlet. Add `IntegrationTestBase`. Add GitHub Actions
+  workflow.
+- **0-TEST - 8 tests** per plan §0T.1-0T.8.
+
+After 0-TEST is green, Phase 0 is complete.
+
+### 11.2 Then: implement the notification hub
+
+The full work is described in Part 6. It is Go work in notification-service plus
+a small config/code change in landing-page-service.
+
+**Do not start Phase 1 business logic before this is done** if the logic depends
+on landing seeing every auth event.
+
+### 11.3 Then: Phase 1
+
+Phase 1 begins with reading six auth-service files (Part 8.2) to confirm the
+exact role claim name and role value. Then the authorization plan (admin-only
+writes, public reads) is designed against the machine's truth.
+
+### 11.4 The archive of deferred items
+
+- **Item 1** - Admin-only authorization (Phase 1).
+- **Item 2** - Notification hub / fan-out (post-Phase-0).
+- **Item 3** - Notification consumes landing events (post-Phase-0).
+- **Item 4** - Notification as the authoritative sink (governing principle).
+
+---
+
+## PART 12 - THE FULL FILE TREE OF THE THREE SERVICES
+
+### 12.1 auth-service
+
+    services/auth-service/
+    ├── AuthService.API/
+    │   ├── Controllers/  (AdminAuthController, AdminEventRouteController,
+    │   │                  HealthController, InterServiceOutboxController,
+    │   │                  OutboxController, SocialAuthController)
+    │   ├── Extensions/ServiceCollectionExtensions.cs
+    │   ├── Middleware/  (GatewaySecretMiddleware, JwtBlacklistMiddleware,
+    │   │                  JwtMiddleware, RateLimitingMiddleware,
+    │   │                  RequestLoggingMiddleware)
+    │   ├── .env, .env.example
+    │   ├── AuthService.API.csproj
+    │   ├── Program.cs
+    │   ├── appsettings.Development.json
+    │   └── appsettings.json
+    ├── AuthService.Application/
+    │   ├── Common/  (AdminKeySettings, CloudinarySettings, DatabaseSettings,
+    │   │              EventEnvelope, JwtSettings, OAuthSettings, OutboxHelper)
+    │   ├── DTOs/  (Events/*, Requests/*, Responses/*)
+    │   ├── Features/Admin/{Commands,Queries}/*
+    │   ├── Features/Social/{Commands,Queries}/*
+    │   ├── Interfaces/  (Messaging/*, Persistence/*, Security/*, Services/*)
+    │   ├── Validators/*
+    │   └── AuthService.Application.csproj
+    ├── AuthService.Domain/
+    │   ├── Entities/  (Admin, EventRoute, OutboxMessage, SocialUser)
+    │   ├── Enums/  (AccountStatus, SocialProvider, UserRole)
+    │   ├── Exceptions/  (AdminKeyInvalidException, DomainException,
+    │   │                  InvalidCredentialsException)
+    │   ├── Interfaces/  (IJwtGenerator, IOAuthValidator, IPasswordHasher)
+    │   ├── ValueObjects/  (AdminKey, Email, PasswordHash, ProviderId)
+    │   └── AuthService.Domain.csproj
+    ├── AuthService.Infrastructure/
+    │   ├── Caching/  (IRedisCacheService, RedisCacheService, TokenBlacklistService)
+    │   ├── ExternalServices/  (GitHubAuthClient, GoogleAuthClient)
+    │   ├── Messaging/
+    │   ├── Migrations/  (5 migrations + snapshot)
+    │   ├── Persistence/
+    │   │   ├── Configurations/  (AdminConfiguration, SocialUserConfiguration)
+    │   │   ├── Repositories/  (AdminRepository, EventRouteRepository,
+    │   │   │                    OutboxRepository, SocialUserRepository, UnitOfWork)
+    │   │   ├── AppDbContext.cs, DatabaseConnectionManager.cs,
+    │   │   │   DatabaseStartupVerifier.cs, DesignTimeDbContextFactory.cs
+    │   ├── Security/  (AdminKeyValidator, JwtGenerator, OAuthValidator, PasswordHasher)
+    │   ├── Services/  (CloudinaryService, EventDispatcher,
+    │   │                IOutboxProcessorService, OutboxProcessorService)
+    │   └── AuthService.Infrastructure.csproj
+    ├── AuthService.Tests/
+    ├── AuthService.sln
+    ├── .env.production
+    ├── Dockerfile
+    └── ca.pem
+
+### 12.2 notification-service
+
+    services/notification-service/
+    ├── cmd/api/  (main.go, main.exe)
+    ├── configs/config.yaml
+    ├── docs/  (USAGE.md, swagger.json, swagger.yaml)
+    ├── internal/
+    │   ├── api/
+    │   │   ├── handlers/  (admin_handler, device_handler, event_handler,
+    │   │   │                health_handler, metrics_handler,
+    │   │   │                notification_handler, preference_handler,
+    │   │   │                websocket_broadcaster, websocket_handler)
+    │   │   ├── middleware/  (auth, correlation, cors, error_handler,
+    │   │   │                  logging, metrics, recovery)
+    │   │   ├── routes/routes.go
+    │   │   └── validators/
+    │   ├── application/
+    │   │   ├── dto/  (envelope, payloads, requests, responses)
+    │   │   ├── services/  (event_processor, rate_limiter, template_renderer)
+    │   │   └── workers/  (analytics_worker, auth_outbox_ingestor,
+    │   │                   cleanup_worker, delivery_worker, digest_worker,
+    │   │                   outbox_worker)
+    │   ├── config/config.go
+    │   ├── domain/
+    │   │   ├── entities/  (action_log, analytics, delivery, device, digest,
+    │   │   │                inbox, notification, outbox, preference,
+    │   │   │                routing, websocket)
+    │   │   └── valueobjects/
+    │   ├── infrastructure/
+    │   │   ├── cache/  (idempotency_cache, noop_redis, notification_cache,
+    │   │   │            redis)
+    │   │   ├── database/  (connection, postgres)
+    │   │   ├── messaging/repositories/  (action_log_repo, analytics_repo,
+    │   │   │                                delivery_repo, device_repo,
+    │   │   │                                inbox_repo, notification_repo,
+    │   │   │                                outbox_repo, preference_repo,
+    │   │   │                                routing_repo)
+    │   │   ├── security/  (jwt, jwt_test)
+    │   │   └── server/server.go
+    │   ├── migrations/  (001_init_notification_schema.sql, embed.go)
+    │   └── pkg/  (errors, logger, metrics, utils)
+    ├── test/  (e2e, integration, load, unit)
+    ├── notification_schema.sql
+    ├── notification_data.sql
+    ├── go.mod, go.sum
+    ├── Makefile, Dockerfile
+    └── .env
+
+### 12.3 landing-page-service
+
+    services/landing-page-service/
+    ├── LandingPageService.API/
+    │   ├── Adapters/ApiPilotCorrelationContext.cs         [Phase 0.9/Option B]
+    │   ├── Controllers/  (HealthController, OutboxController)
+    │   ├── DTOs/  (OutboxMessageDto, AcknowledgeRequest)
+    │   ├── Properties/launchSettings.json
+    │   ├── .env
+    │   ├── LandingPageService.API.csproj
+    │   ├── LandingPageService.API.http
+    │   ├── Program.cs
+    │   ├── appsettings.Development.json
+    │   └── appsettings.json
+    ├── LandingPageService.Application/
+    │   ├── Common/  (DatabaseSettings, EventEnvelope)
+    │   ├── Interfaces/  (ICorrelationContext)
+    │   ├── Interfaces/Events/  (IEventHandler, IEventHandlerRegistry)
+    │   ├── Interfaces/Messaging/  (IOutboxEmitter, IInboxProcessor)
+    │   └── LandingPageService.Application.csproj
+    ├── LandingPageService.Domain/
+    │   ├── Entities/  (OutboxMessage, InboxMessage)
+    │   └── LandingPageService.Domain.csproj
+    ├── LandingPageService.Infrastructure/
+    │   ├── BackgroundServices/AuthInboxPollerJob.cs
+    │   ├── Caching/  (IRedisConnectionManager, IRedisStartupVerifier,
+    │   │              RedisConnectionManager, RedisStartupVerifier)
+    │   ├── Events/EventHandlerRegistry.cs
+    │   ├── Inbox/InboxProcessor.cs
+    │   ├── Outbox/OutboxEmitter.cs
+    │   ├── Persistence/  (AppDbContext, DatabaseConnectionManager,
+    │   │                   DatabaseStartupVerifier, IDatabaseConnectionManager,
+    │   │                   IDatabaseStartupVerifier)
+    │   ├── Persistence/Configurations/  (OutboxMessageConfiguration,
+    │   │                                   InboxMessageConfiguration)
+    │   ├── Resilience/ExecutionStrategyExtensions.cs
+    │   └── LandingPageService.Infrastructure.csproj
+    ├── LandingPageService.Tests/  (empty stub)
+    └── LandingPageService.slnx
+
+---
+
+## PART 13 - THE TWO LIBRARIES - WHERE TO WORK NEXT
+
+- **Inbound concerns** - ApiPilot. Registered in `Program.cs`. Use
+  `ApiResponseBuilder` / `IApiResponseBuilder` for success responses;
+  `ErrorResponse` / `IApiResponseBuilder` for errors; `IApiResponseResult.ToResult()`
+  for minimal-API endpoints. The ApiPilot exception middleware maps uncaught
+  exceptions automatically.
+- **Outbound concerns** - Portfolio.Resilience. Every outbound HTTP call goes
+  through `IResilienceExecutor.ExecuteAsync("policy-name", ...)`. Today only
+  `auth-service-outbox` is used. `neon-database` will be used by the rewritten
+  DatabaseStartupVerifier. `imagekit-api` will be used by Phase 6's ImageKit
+  calls.
+- **Own-database concerns** - EF Core's `EnableRetryOnFailure`. Not either
+  library.
+
+**Where Phase 1 handlers will interact with both:**
+
+- A `UserRegisteredHandler` may need to reach back to auth-service (via
+  Portfolio.Resilience `auth-service-outbox`) to fetch profile details, then
+  write to landing's own tables via EF.
+- A content-create endpoint in landing will use ApiPilot for the response
+  envelope, Portfolio.Resilience for any outbound call (ImageKit), and EF for
+  landing's own writes.
+
+---
+
+## PART 14 - HOW THIS DOCUMENT IS MAINTAINED
+
+This document is a living record. It is updated at the end of every meaningful
+session:
+
+- New findings are appended to Part 5.
+- New files created are added to Part 7.3 or the relevant service section.
+- Sub-phase status changes are reflected in the Part 7.1 table.
+- The architecture section (Part 6) is updated when a change is decided.
+- Part 11 (next steps) is rewritten each session.
+
+The document is a claim. It must be checked against the code. Where it disagrees
+with the code, the code wins, and the document is corrected. Do not silently
+trust the document; read the code.
+
+---
+
+## PART 7 UPDATE - PHASE 0 COMPLETE (2026-10-03)
+
+Status: Phase 0 is CLOSED. 16 of 16 sub-phases complete. All 10 foundation
+tests pass. Build green. App runs.
+
+### 7.1 UPDATED - All Phase 0 sub-phases
+
+| Sub-phase | What                                                                                 | Status                                              |
+| --------- | ------------------------------------------------------------------------------------ | --------------------------------------------------- |
+| 0.1       | Install ApiPilot 1.0.6 + query the 1.0.6 XML                                         | DONE                                                |
+| 0.2       | Register ApiPilot services; add AddDataProtection()                                  | DONE                                                |
+| 0.3       | ApiPilot middleware chain; keep Swagger                                              | DONE                                                |
+| 0.4       | Register 3 Portfolio.Resilience policies                                             | DONE                                                |
+| 0.5       | SearchPath=landing_page,public                                                       | DONE                                                |
+| 0.6       | HasDefaultSchema("landing_page")                                                     | DONE                                                |
+| 0.7       | Rewrite DatabaseStartupVerifier to use IResilienceExecutor                           | DONE                                                |
+| 0.8       | Remove secret print (Redis otherwise retained)                                       | DONE                                                |
+| 0.9       | Outbox producer: entity, envelope, emitter, EF config, ICorrelationContext + adapter | DONE                                                |
+| 0.10      | Inbox consumer: entity, processor, EF config                                         | DONE                                                |
+| 0.11      | OutboxController: GET /pending, POST /ack                                            | DONE                                                |
+| 0.12      | AuthInboxPollerJob: 10s tick, ingest, dispatch, ACK                                  | DONE                                                |
+| 0.13      | API-key filter                                                                       | SKIPPED (inline check in OutboxController retained) |
+| 0.14      | ApiPilot OpenAPI title; Swashbuckle coexists                                         | DONE                                                |
+| 0.15      | IEventHandler, IEventHandlerRegistry, EventHandlerRegistry                           | DONE                                                |
+| 0.16      | Test infrastructure: 2 new projects, IntegrationTestBase, CI                         | DONE                                                |
+
+0-TEST: 10 tests across 7 test classes. All passing.
+
+### 7.3 UPDATED - The files created and edited in Phase 0
+
+CREATED:
+
+Domain layer:
+
+- LandingPageService.Domain\Entities\OutboxMessage.cs
+- LandingPageService.Domain\Entities\InboxMessage.cs
+
+Application layer:
+
+- LandingPageService.Application\Common\EventEnvelope.cs
+- LandingPageService.Application\Interfaces\ICorrelationContext.cs
+- LandingPageService.Application\Interfaces\Messaging\IOutboxEmitter.cs
+- LandingPageService.Application\Interfaces\Messaging\IInboxProcessor.cs
+- LandingPageService.Application\Interfaces\Events\IEventHandler.cs
+- LandingPageService.Application\Interfaces\Events\IEventHandlerRegistry.cs
+
+Infrastructure layer:
+
+- LandingPageService.Infrastructure\Outbox\OutboxEmitter.cs
+- LandingPageService.Infrastructure\Inbox\InboxProcessor.cs
+- LandingPageService.Infrastructure\Events\EventHandlerRegistry.cs
+- LandingPageService.Infrastructure\BackgroundServices\AuthInboxPollerJob.cs
+- LandingPageService.Infrastructure\Persistence\Configurations\OutboxMessageConfiguration.cs
+- LandingPageService.Infrastructure\Persistence\Configurations\InboxMessageConfiguration.cs
+
+API layer:
+
+- LandingPageService.API\Adapters\ApiPilotCorrelationContext.cs
+- LandingPageService.API\DTOs\OutboxMessageDto.cs
+- LandingPageService.API\DTOs\AcknowledgeRequest.cs
+- LandingPageService.API\Controllers\OutboxController.cs
+
+Tests:
+
+- LandingPageService.API.Tests\LandingPageService.API.Tests.csproj
+- LandingPageService.IntegrationTests\LandingPageService.IntegrationTests.csproj
+- LandingPageService.IntegrationTests\IntegrationTestBase.cs
+- LandingPageService.IntegrationTests\AssemblyInfo.cs
+- LandingPageService.IntegrationTests\Foundation\ContainerStartsTests.cs
+- LandingPageService.IntegrationTests\Foundation\TestServerStartsTests.cs
+- LandingPageService.IntegrationTests\Foundation\ResiliencePoliciesTests.cs
+- LandingPageService.IntegrationTests\Foundation\OutboxEmitterWritesTests.cs
+- LandingPageService.IntegrationTests\Foundation\InboxDedupTests.cs
+- LandingPageService.IntegrationTests\Foundation\OutboxEndpointTests.cs
+
+CI:
+
+- .github\workflows\ci.yml
+
+EDITED:
+
+- LandingPageService.API\Program.cs (all registrations, middleware, OpenAPI title)
+- LandingPageService.API\LandingPageService.API.csproj (added ApiPilot 1.0.6 packages)
+- LandingPageService.API\.env (added AUTH_SERVICE_URL; Redis keys retained)
+- LandingPageService.Infrastructure\Persistence\AppDbContext.cs (HasDefaultSchema; two DbSets)
+- LandingPageService.Infrastructure\Persistence\DatabaseConnectionManager.cs (SearchPath)
+- LandingPageService.Infrastructure\Persistence\DatabaseStartupVerifier.cs (rewritten)
+- LandingPageService.slnx (two new test projects added)
+
+### Program.cs registration chain - as it stands after Phase 0
+
+Services (in file order):
+
+- builder.Services.AddControllers().AddApiPilotJson();
+- builder.Services.AddApiPilotCorrelation();
+- builder.Services.AddApiPilotExceptions();
+- builder.Services.AddApiPilotPagination();
+- builder.Services.AddDataProtection();
+- builder.Services.AddApiPilotCsrf();
+- builder.Services.AddApiPilotCookies();
+- builder.Services.AddApiPilotOriginPolicy(o => o.Enabled = false);
+- builder.Services.AddApiPilotFetchMetadata();
+- builder.Services.AddApiPilotOpenApi(o => o.DocumentTitle = "Landing Page Service API");
+- builder.Services.AddEndpointsApiExplorer();
+- builder.Services.AddSwaggerGen();
+- builder.Services.AddPortfolioResilience(...) - policies: neon-database,
+  auth-service-outbox, imagekit-api
+- builder.Services.AddSingleton<IDatabaseConnectionManager, ...>();
+- builder.Services.AddSingleton<IDatabaseStartupVerifier, ...>();
+- builder.Services.AddSingleton<IRedisConnectionManager, ...>();
+- builder.Services.AddSingleton<IRedisStartupVerifier, ...>();
+- builder.Services.AddScoped<ICorrelationContext, ApiPilotCorrelationContext>();
+- builder.Services.AddScoped<IOutboxEmitter, OutboxEmitter>();
+- builder.Services.AddScoped<IInboxProcessor, InboxProcessor>();
+- builder.Services.AddScoped<IEventHandlerRegistry, EventHandlerRegistry>();
+- builder.Services.AddHttpClient();
+- builder.Services.AddHostedService<AuthInboxPollerJob>();
+- builder.Services.AddDbContext<AppDbContext>(...) with UseNpgsql + EnableRetryOnFailure
+
+Middleware (in order):
+
+- app.UseApiPilotCorrelation();
+- app.UseApiPilotExceptions();
+- app.UseRouting();
+- app.UseApiPilotCsrfProtection();
+- app.UseApiPilotOriginPolicy();
+- app.UseApiPilotFetchMetadata();
+- app.UseApiPilotContentNegotiation();
+- app.UseSwagger();
+- app.UseSwaggerUI();
+- app.MapApiPilotCsrf();
+- app.MapControllers();
+- app.MapApiPilotOpenApi();
+
+### 0-TEST - the 10 passing tests
+
+Test project: LandingPageService.IntegrationTests. DisableTestParallelization
+is set via AssemblyInfo.cs because IntegrationTestBase sets process-global
+environment variables.
+
+IntegrationTestBase pattern (do not change without re-reading this):
+
+- Constructor: build the PostgreSqlContainer and the WebApplicationFactory.
+- InitializeAsync: await Postgres.StartAsync(); set DATABASE_URL and
+  InterService\_\_ApiKey as PROCESS environment variables (Environment.SetEnvironmentVariable);
+  Client = Factory.CreateClient(); then EnsureCreatedAsync on AppDbContext.
+- The order matters. The container MUST be started before CreateClient,
+  and the process env vars MUST be set before CreateClient, because the
+  app reads DATABASE_URL via Environment.GetEnvironmentVariable (not IConfiguration).
+
+| Test | File                                   | Asserts                                                                                               |
+| ---- | -------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| 0T.2 | Foundation/ContainerStartsTests.cs     | Postgres container is Running; GetConnectionString non-empty                                          |
+| 0T.3 | Foundation/TestServerStartsTests.cs    | GET /api/v1/health returns 200                                                                        |
+| 0T.4 | Foundation/ResiliencePoliciesTests.cs  | IResilienceExecutor resolves; KnownPolicies contains neon-database, auth-service-outbox, imagekit-api |
+| 0T.5 | Foundation/OutboxEmitterWritesTests.cs | EmitAsync inside ExecuteInResilientTransactionAsync commits one row with correct fields               |
+| 0T.6 | Foundation/InboxDedupTests.cs          | Same event_id twice: first returns true, second false; count == 1                                     |
+| 0T.7 | Foundation/OutboxEndpointTests.cs      | GET /pending with key: 200, one message, exactly 5 JSON properties                                    |
+| 0T.8 | Foundation/OutboxEndpointTests.cs      | GET /pending without key: 401. POST /ack without key: 403 (CSRF rejects before the API-key check)     |
+
+### Phase 0 findings ADDED to the register (Part 5)
+
+- F (fixed): ApiPilot was not actually installed when first probed, despite the
+  handover claiming it was. Installed during 0.1.
+- F (fixed): Program.cs printed the first 6 chars of REDIS_PASSWORD on every
+  startup. Removed at 0.8.
+- F (fixed): two non-ASCII em dashes found in source files (Program.cs,
+  AppDbContext.cs). Replaced with ASCII hyphens. Rule: never use em dashes in
+  source comments or literals.
+- F (fixed): DatabaseStartupVerifier.cs carried a UTF-8 BOM. Removed by the 0.7
+  rewrite. Rule: WriteAllLines with UTF8Encoding($false) never writes a BOM.
+- F (fixed): AddApiPilotCsrf requires IDataProtectionProvider. Added
+  builder.Services.AddDataProtection() at 0.2.
+- F (fixed): AuthInboxPollerJob declared IHttpClientFactory but AddHttpClient()
+  was never called. App crashed at startup. Added at 0.12.
+- F (fixed): AUTH_SERVICE_URL was not present in the .env when the poller first
+  read it. Added; poller now reaches auth-service.
+- F (fixed): ResilienceBuilder has no Configuration property. The approved
+  correction using b.Configuration["..."] was wrong. The 0.4 write captures
+  builder.Configuration in a closure instead.
+- F (fixed): WithEnvironment is not a real WebApplicationFactory<T> method.
+  Use WithWebHostBuilder(b => b.UseSetting(...)).
+- F (fixed): Testcontainers state type namespace is DotNet.Testcontainers.Containers
+  (not Testcontainers). Correct using: using DotNet.Testcontainers.Containers;.
+- F (fixed): IntegrationTestBase constructor called CreateClient() before
+  StartAsync(). Moved client creation to InitializeAsync.
+- F (behavioral, recorded): POST /api/v1/outbox/ack without a key returns 403
+  (CSRF), not 401 (the API-key check). The API-key check is correct but CSRF
+  runs first and POST is a protected method. If 401 is desired for inter-service
+  callers, exempt /api/v1/outbox/\* from CSRF (ApiPilotSkipCsrf or
+  CsrfOptions.ExemptPaths) - a Phase 1 decision, not acted in Phase 0.
+- F (log noise, deferred): DatabaseConnectionManager and EventHandlerRegistry
+  log an Information line per poller tick because the poller's scope
+  re-resolves them. Behavior is correct. Fix is to change those two log lines
+  to Debug. Deferred.
+- F (nuget, deferred): NU1903 advisories on System.Security.Cryptography.Xml
+  9.0.0 (transitive) and SSH.NET 2023.0.0 (transitive via Testcontainers).
+  Pre-existing.
+- F (warning, deferred): CS8604 nullable warning in the Redis block of
+  Program.cs. Pre-existing.
+
+### What is next after Phase 0
+
+Two workstreams, either order:
+
+1. Notification-hub work (Go). See Part 6. Notification becomes the event
+   broker with fan-out in its own outbox; landing's poller is repointed from
+   AUTH_SERVICE_URL to NOTIFICATION_SERVICE_URL. Auth-service untouched.
+
+2. Phase 1 planning. Read six auth-service files to confirm the exact role
+   claim name and role value:
+   AuthService.Infrastructure/Security/JwtGenerator.cs
+   AuthService.Application/Common/JwtSettings.cs
+   AuthService.Domain/Enums/UserRole.cs
+   AuthService.API/Middleware/JwtMiddleware.cs
+   AuthService.API/Program.cs
+   AuthService.API/Extensions/ServiceCollectionExtensions.cs
+   Then design the admin-only authorization (read public, write Admin-only).
+
+Both are prerequisites for Phase 1 business logic.

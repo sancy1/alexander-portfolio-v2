@@ -15,6 +15,7 @@ using AuthService.Application.Interfaces.Persistence;
 using AuthService.Application.Common;
 using AuthService.Application.DTOs.Events;
 using AuthService.Domain.Enums;
+using Microsoft.Extensions.Options;
 
 namespace AuthService.API.Controllers;
 
@@ -30,6 +31,10 @@ public class AdminAuthController : ControllerBase
     private readonly ISocialUserRepository _socialUserRepository;
     private readonly IOutboxRepository _outboxRepository;
     private readonly IUnitOfWork _unitOfWork;
+    private readonly IWebHostEnvironment _environment;
+    private readonly JwtSettings _jwtSettings;
+
+    private const string AuthCookieName = "access_token";
 
     public AdminAuthController(
         IMediator mediator,
@@ -38,7 +43,9 @@ public class AdminAuthController : ControllerBase
         IAdminRepository adminRepository,
         ISocialUserRepository socialUserRepository,
         IOutboxRepository outboxRepository,
-        IUnitOfWork unitOfWork)
+        IUnitOfWork unitOfWork,
+        IWebHostEnvironment environment,
+        IOptions<JwtSettings> jwtSettings)
     {
         _mediator = mediator;
         _registerValidator = registerValidator;
@@ -47,6 +54,40 @@ public class AdminAuthController : ControllerBase
         _socialUserRepository = socialUserRepository;
         _outboxRepository = outboxRepository;
         _unitOfWork = unitOfWork;
+        _environment = environment;
+        _jwtSettings = jwtSettings.Value;
+    }
+
+    /// <summary>
+    /// Sets the JWT token as an HttpOnly cookie for browser clients.
+    /// Local dev uses Secure=false so http://localhost works; production uses Secure=true.
+    /// </summary>
+    private void SetAuthCookie(string token, int expiryMinutes)
+    {
+        Response.Cookies.Append(AuthCookieName, token, new CookieOptions
+        {
+            HttpOnly = true,                                        // XSS defense — JS cannot read
+            Secure = !_environment.IsDevelopment(),                 // HTTPS only in production
+            SameSite = SameSiteMode.Strict,                         // CSRF defense
+            Expires = DateTime.UtcNow.AddMinutes(expiryMinutes),
+            Path = "/",
+            IsEssential = true
+        });
+    }
+
+    /// <summary>
+    /// Clears the JWT auth cookie on logout.
+    /// </summary>
+    private void ClearAuthCookie()
+    {
+        Response.Cookies.Delete(AuthCookieName, new CookieOptions
+        {
+            HttpOnly = true,
+            Secure = !_environment.IsDevelopment(),
+            SameSite = SameSiteMode.Strict,
+            Path = "/",
+            IsEssential = true
+        });
     }
 
     /// <summary>
@@ -76,14 +117,17 @@ public class AdminAuthController : ControllerBase
 
         var result = await _mediator.Send(command);
 
-        if (!result.Success)
+        if (!result.Success || string.IsNullOrEmpty(result.Token))
         {
             return BadRequest(new { message = result.Message });
         }
 
+        // ✅ Set HttpOnly cookie for browser clients
+        SetAuthCookie(result.Token, _jwtSettings.ExpiryMinutes);
+
+        // ✅ Return user info WITHOUT raw token (React reads cookie automatically)
         return Ok(new
         {
-            token = result.Token,
             adminId = result.UserId,
             message = "Admin registered successfully"
         });
@@ -113,14 +157,17 @@ public class AdminAuthController : ControllerBase
         var command = new LoginAdminCommand(request.Username, request.Password, clientIp, userAgent);
         var result = await _mediator.Send(command);
 
-        if (!result.Success)
+        if (!result.Success || string.IsNullOrEmpty(result.Token))
         {
             return Unauthorized(new { message = result.Message });
         }
 
+        // ✅ Set HttpOnly cookie for browser clients
+        SetAuthCookie(result.Token, _jwtSettings.ExpiryMinutes);
+
+        // ✅ Return user info WITHOUT raw token
         return Ok(new
         {
-            token = result.Token,
             adminId = result.AdminId,
             username = result.Username,
             email = result.Email,
@@ -129,7 +176,7 @@ public class AdminAuthController : ControllerBase
     }
 
     /// <summary>
-    /// Logout an admin (blacklists the token in Redis)
+    /// Logout an admin (blacklists the token in Redis + clears cookie)
     /// </summary>
     [HttpPost("logout")]
     [Authorize]
@@ -137,8 +184,17 @@ public class AdminAuthController : ControllerBase
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     public async Task<IActionResult> Logout()
     {
-        var authHeader = Request.Headers["Authorization"].ToString();
-        var token = authHeader.Replace("Bearer ", "");
+        // ✅ Read token from cookie first, fall back to Authorization header
+        var token = Request.Cookies[AuthCookieName];
+
+        if (string.IsNullOrEmpty(token))
+        {
+            var authHeader = Request.Headers["Authorization"].ToString();
+            if (authHeader.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
+            {
+                token = authHeader.Substring("Bearer ".Length).Trim();
+            }
+        }
 
         if (string.IsNullOrEmpty(token))
         {
@@ -148,12 +204,15 @@ public class AdminAuthController : ControllerBase
         var command = new LogoutAdminCommand(token);
         var result = await _mediator.Send(command);
 
-        if (result)
+        if (!result)
         {
-            return Ok(new { message = "Logout successful" });
+            return BadRequest(new { message = "Logout failed" });
         }
 
-        return BadRequest(new { message = "Logout failed" });
+        // ✅ Clear HttpOnly cookie on logout
+        ClearAuthCookie();
+
+        return Ok(new { message = "Logout successful" });
     }
 
     /// <summary>
@@ -194,7 +253,6 @@ public class AdminAuthController : ControllerBase
             lastLoginAt = result.LastLoginAt,
             updatedAt = result.UpdatedAt,
 
-            // Extended portfolio profile fields
             fullName = result.FullName,
             jobTitle = result.JobTitle,
             headline = result.Headline,
@@ -294,27 +352,31 @@ public class AdminAuthController : ControllerBase
 
         _adminRepository.Update(admin);
 
-        var profileEvent = new
+        var profileUpdatePayload = new
         {
-            eventType = "admin.public_profile_updated",
             adminId = admin.Id,
             username = admin.Username,
-            timestamp = DateTime.UtcNow
+            email = admin.Email,
+            fullName = request.FullName,
+            jobTitle = request.JobTitle,
+            headline = request.Headline,
+            tagline = request.Tagline,
+            bio = request.Bio,
+            phone = request.Phone,
+            location = request.Location,
+            website = request.Website,
+            socialLinks = request.SocialLinks,
+            updatedAt = DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ"),
+            severity = "Low"
         };
 
         await OutboxHelper.AddToOutboxAsync(
             _outboxRepository,
-            "admin.profile_updated",
-            "admin.profile_updated",
-            "rabbitmq",
-            profileEvent);
-
-        await OutboxHelper.AddToOutboxAsync(
-            _outboxRepository,
-            "auth-events",
-            "admin.profile_updated",
-            "kafka",
-            profileEvent);
+            eventType: "admin.profile.updated",
+            routingKey: "admin.profile.updated",
+            payload: profileUpdatePayload,
+            userId: admin.Id.ToString(),
+            userType: "admin");
 
         await _unitOfWork.SaveChangesAsync();
 
@@ -331,7 +393,7 @@ public class AdminAuthController : ControllerBase
                 admin.Phone,
                 admin.Location,
                 admin.Website,
-                SocialLinks = string.IsNullOrEmpty(admin.SocialLinks)
+                socialLinks = string.IsNullOrEmpty(admin.SocialLinks)
                     ? null
                     : System.Text.Json.JsonSerializer.Deserialize<object>(admin.SocialLinks)
             }
@@ -383,9 +445,9 @@ public class AdminAuthController : ControllerBase
         {
             return BadRequest(new { message = ex.Message });
         }
-        catch (Exception ex)
+        catch (Exception)
         {
-            return StatusCode(500, new { message = ex.Message });
+            return StatusCode(500, new { message = "Avatar upload failed" });
         }
     }
 
@@ -490,6 +552,9 @@ public class AdminAuthController : ControllerBase
         {
             return BadRequest(new { message = result.Message });
         }
+
+        // ✅ Clear cookie after account deletion
+        ClearAuthCookie();
 
         return Ok(new
         {
@@ -816,74 +881,82 @@ public class AdminAuthController : ControllerBase
         });
     }
 
-    /// <summary>
-    /// Admin: Update social user state (activate, deactivate, update details)
-    /// </summary>
-    [HttpPut("admin/social-users/{userId}")]
-    [Authorize(Roles = "Admin,SuperAdmin")]
-    [ProducesResponseType(StatusCodes.Status200OK)]
-    [ProducesResponseType(StatusCodes.Status400BadRequest)]
-    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
-    [ProducesResponseType(StatusCodes.Status404NotFound)]
-    public async Task<IActionResult> UpdateSocialUserState(Guid userId, [FromBody] AdminUpdateSocialUserRequest request)
+    
+/// <summary>
+/// Admin: Update social user state (activate, deactivate, update details)
+/// </summary>
+[HttpPut("admin/social-users/{userId}")]
+[Authorize(Roles = "Admin,SuperAdmin")]
+[ProducesResponseType(StatusCodes.Status200OK)]
+[ProducesResponseType(StatusCodes.Status400BadRequest)]
+[ProducesResponseType(StatusCodes.Status401Unauthorized)]
+[ProducesResponseType(StatusCodes.Status404NotFound)]
+public async Task<IActionResult> UpdateSocialUserState(Guid userId, [FromBody] AdminUpdateSocialUserRequest request)
+{
+    var user = await _socialUserRepository.GetByIdAsync(userId);
+
+    if (user == null)
     {
-        var user = await _socialUserRepository.GetByIdAsync(userId);
+        return NotFound(new { message = "User not found" });
+    }
 
-        if (user == null)
+    var actions = new List<string>();
+    var stateChanges = new List<object>();
+
+    // Fall back to sub/NameIdentifier if Name is not present in token claims
+    var adminUsername = User.FindFirst(ClaimTypes.Name)?.Value 
+                        ?? User.FindFirst(ClaimTypes.NameIdentifier)?.Value 
+                        ?? "admin";
+
+    // ---- Profile Update Boundary ----
+    if (!string.IsNullOrEmpty(request.DisplayName) && request.DisplayName != user.DisplayName)
+    {
+        var previousDisplayName = user.DisplayName;
+        user.UpdateProfile(request.DisplayName, user.AvatarUrl);
+        actions.Add("profile_updated");
+        stateChanges.Add(new
         {
-            return NotFound(new { message = "User not found" });
-        }
+            field = "displayName",
+            from = previousDisplayName,
+            to = request.DisplayName
+        });
+    }
 
-        var adminUsername = User.FindFirst(ClaimTypes.Name)?.Value ?? "admin";
-        var action = "updated";
-
-        if (!string.IsNullOrEmpty(request.DisplayName) && request.DisplayName != user.DisplayName)
+    // ---- Activation Boundary ----
+    if (request.IsActive.HasValue)
+    {
+        if (request.IsActive.Value && user.Status != AccountStatus.Active)
         {
-            user.UpdateProfile(request.DisplayName, user.AvatarUrl);
-            action = "profile_updated";
-        }
-
-        if (request.IsActive.HasValue)
-        {
-            if (request.IsActive.Value && user.Status != AccountStatus.Active)
+            var previousStatus = user.Status.ToString();
+            user.Activate();
+            actions.Add("activated");
+            stateChanges.Add(new
             {
-                user.Activate();
-                action = "activated";
-            }
-            else if (!request.IsActive.Value && user.Status != AccountStatus.Suspended)
-            {
-                user.Suspend();
-                action = "deactivated";
-            }
-        }
-
-        _socialUserRepository.Update(user);
-        await _unitOfWork.SaveChangesAsync();
-
-        await OutboxHelper.AddToOutboxAsync(
-            _outboxRepository,
-            _unitOfWork,
-            "user.modified",
-            "user.modified",
-            "rabbitmq",
-            new
-            {
-                UserId = user.Id,
-                Email = user.Email,
-                DisplayName = user.DisplayName,
-                AvatarUrl = user.AvatarUrl,
-                Status = user.Status.ToString(),
-                IsActive = user.Status == AccountStatus.Active,
-                IsBlocked = user.IsAdminBlocked,
-                BlockReason = user.AdminBlockReason,
-                ModifiedAt = DateTime.UtcNow,
-                ModifiedBy = adminUsername,
-                Action = action
+                field = "status",
+                from = previousStatus,
+                to = AccountStatus.Active.ToString()
             });
+        }
+        else if (!request.IsActive.Value && user.Status != AccountStatus.Suspended)
+        {
+            var previousStatus = user.Status.ToString();
+            user.Suspend();
+            actions.Add("deactivated");
+            stateChanges.Add(new
+            {
+                field = "status",
+                from = previousStatus,
+                to = AccountStatus.Suspended.ToString()
+            });
+        }
+    }
 
+    // Short-circuit if request payload caused no state mutations
+    if (actions.Count == 0)
+    {
         return Ok(new
         {
-            message = $"User {action} successfully",
+            message = "No state changes required",
             user = new
             {
                 id = user.Id,
@@ -894,4 +967,47 @@ public class AdminAuthController : ControllerBase
             }
         });
     }
+
+    var aggregatedAction = string.Join(",", actions);
+
+    _socialUserRepository.Update(user);
+
+    await OutboxHelper.AddToOutboxAsync(
+        _outboxRepository,
+        "user.modified",
+        "user.modified",
+        new
+        {
+            UserId = user.Id,
+            Email = user.Email,
+            DisplayName = user.DisplayName,
+            AvatarUrl = user.AvatarUrl,
+            Status = user.Status.ToString(),
+            IsActive = user.Status == AccountStatus.Active,
+            IsBlocked = user.IsAdminBlocked,
+            BlockReason = user.AdminBlockReason,
+            ModifiedAt = DateTime.UtcNow,
+            ModifiedBy = adminUsername,
+            Action = aggregatedAction,
+            Actions = actions,
+            StateChanges = stateChanges
+        });
+
+    await _unitOfWork.SaveChangesAsync();
+
+    return Ok(new
+    {
+        message = $"User updated successfully ({aggregatedAction})",
+        user = new
+        {
+            id = user.Id,
+            email = user.Email,
+            displayName = user.DisplayName,
+            status = user.Status.ToString(),
+            isBlocked = user.IsAdminBlocked
+        },
+        actions = actions
+    });
+}
+
 }

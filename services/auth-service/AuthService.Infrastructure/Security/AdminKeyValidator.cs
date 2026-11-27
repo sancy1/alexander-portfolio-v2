@@ -23,14 +23,31 @@ public class AdminKeyValidator : IAdminKeyValidator
         if (string.IsNullOrWhiteSpace(providedKey))
             return false;
 
-        // Check master key
-        if (!string.IsNullOrEmpty(_settings.MasterKey) && _settings.MasterKey == providedKey)
+        // Check master key (constant-time comparison to prevent timing attacks)
+        if (!string.IsNullOrEmpty(_settings.MasterKey) && FixedTimeEquals(_settings.MasterKey, providedKey))
             return true;
 
-        // Check allowed keys list
-        if (_settings.AllowedKeys != null && _settings.AllowedKeys.Contains(providedKey))
-            return true;
+        // Check allowed keys list (constant-time comparison)
+        if (_settings.AllowedKeys != null)
+        {
+            foreach (var allowedKey in _settings.AllowedKeys)
+            {
+                if (FixedTimeEquals(allowedKey, providedKey))
+                    return true;
+            }
+        }
 
         return false;
+    }
+
+    private static bool FixedTimeEquals(string a, string b)
+    {
+        if (a.Length != b.Length) return false;
+        var diff = 0;
+        for (var i = 0; i < a.Length; i++)
+        {
+            diff |= a[i] ^ b[i];
+        }
+        return diff == 0;
     }
 }

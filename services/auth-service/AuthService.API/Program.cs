@@ -2,8 +2,6 @@
 // Purpose: Application entry point with database resilience and Swagger
 // Layer: API
 
-// New chnages
-
 using Microsoft.EntityFrameworkCore;
 using Microsoft.OpenApi.Models;
 using System.Reflection;
@@ -23,46 +21,30 @@ using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.IdentityModel.Tokens;
 using AuthService.Application.Interfaces.Services;
 
-using AuthService.Infrastructure.Messaging.RabbitMQ;
-using AuthService.Infrastructure.Messaging.Kafka;
-using AuthService.Application.Interfaces.Messaging;
-
 using AuthService.Infrastructure.Caching;
 using AuthService.API.Middleware;
 using AuthService.Infrastructure.Services;
 using Microsoft.Extensions.Caching.Distributed;
 
-
-
-// ============================================================================
-// TEMPORARY: Detect Outbound IP for Aiven Redis Allowlist
-// ============================================================================
-try
+// Load local development settings before reading Kafka, database, and broker variables.
+var envCandidates = new[]
 {
-    using var httpClient = new HttpClient();
-    httpClient.Timeout = TimeSpan.FromSeconds(10);
-    var response = await httpClient.GetStringAsync("https://api.ipify.org");
-    Console.WriteLine($"=== ⭐ AUTH SERVICE OUTBOUND IP: {response.Trim()} ⭐ ===");
-    Console.WriteLine($"=== Add this IP to Aiven Redis allowlist ===");
-}
-catch (Exception ex)
+    Path.Combine(Directory.GetCurrentDirectory(), ".env"),
+    Path.Combine(Directory.GetCurrentDirectory(), "services", "auth-service", "AuthService.API", ".env"),
+    Path.Combine(AppContext.BaseDirectory, ".env"),
+    Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", ".env")),
+    Path.GetFullPath(Path.Combine(Directory.GetCurrentDirectory(), "..", ".env"))
+};
+foreach (var envPath in envCandidates)
 {
-    Console.WriteLine($"=== Could not determine outbound IP: {ex.Message} ===");
+    if (File.Exists(envPath))
+    {
+        Env.Load(envPath);
+        break;
+    }
 }
-// ============================================================================
-
-
-
-
-// Load .env file from current directory
-Env.Load();
-
-// After Env.Load();
-var testDbUrl = Environment.GetEnvironmentVariable("DATABASE_URL");
-Console.WriteLine($"DEBUG: DATABASE_URL = {testDbUrl}");
 
 var builder = WebApplication.CreateBuilder(args);
-
 
 // Add configuration from environment variables
 builder.Configuration.AddEnvironmentVariables();
@@ -70,33 +52,38 @@ builder.Configuration.AddEnvironmentVariables();
 // Add services to container
 builder.Services.AddControllers();
 
+// Add Memory Cache (Required for EventRouteRepository)
+builder.Services.AddMemoryCache();
+
 builder.Services.AddScoped<ChangePasswordValidator>();
 builder.Services.AddScoped<ResetPasswordValidator>();
 
 // ============================================================================
-// OUTBOX REPOSITORY & BACKGROUND ENGINE (👇 PASTE THIS CLEAN VERSION)
+// OUTBOX REPOSITORY & BACKGROUND ENGINE
 // ============================================================================
 // 1. Register the concrete repository implementation
 builder.Services.AddScoped<IOutboxRepository, OutboxRepository>();
+builder.Services.AddScoped<IEventRouteRepository, EventRouteRepository>();
 
-// 2. Register your outbox poller background task worker thread
-builder.Services.AddHostedService<AuthService.Infrastructure.Services.OutboxProcessorService>();
-
-// 3. Explicitly link the correct interface contract to resolve your ambiguous build errors
-builder.Services.AddScoped<AuthService.Infrastructure.Services.IOutboxProcessorService, AuthService.Infrastructure.Services.OutboxProcessorService>();
-
-
+// Outbox dispatch is now handled by notification-service polling authservice via HTTP.
+// The old broker-based background worker is intentionally not registered.
 
 // ============================================================================
 // JWT AUTHENTICATION
 // ============================================================================
+
+// ============================================================================
+// JWT AUTHENTICATION — HYBRID (HttpOnly Cookie + Bearer Fallback)
+// ============================================================================
 var jwtSecret = Environment.GetEnvironmentVariable("JWT_SECRET");
 if (string.IsNullOrEmpty(jwtSecret))
 {
-    throw new Exception("JWT_SECRET not found in .env file");
+    throw new InvalidOperationException("JWT_SECRET environment variable is missing.");
 }
 
-var key = Encoding.ASCII.GetBytes(jwtSecret);
+// ✅ FIX 1: Use UTF8 encoding to avoid dropping special characters in secrets
+var key = Encoding.UTF8.GetBytes(jwtSecret);
+var isDevelopment = builder.Environment.IsDevelopment();
 
 builder.Services.AddAuthentication(options =>
 {
@@ -105,7 +92,8 @@ builder.Services.AddAuthentication(options =>
 })
 .AddJwtBearer(options =>
 {
-    options.RequireHttpsMetadata = false;
+    // ✅ FIX 2: Require HTTPS metadata in production, relax only in dev
+    options.RequireHttpsMetadata = !isDevelopment;
     options.SaveToken = true;
     options.TokenValidationParameters = new TokenValidationParameters
     {
@@ -118,7 +106,25 @@ builder.Services.AddAuthentication(options =>
         ValidateLifetime = true,
         ClockSkew = TimeSpan.Zero
     };
+
+    // ✅ FIX 3: Simplified Hybrid Extraction
+    options.Events = new JwtBearerEvents
+    {
+        OnMessageReceived = context =>
+        {
+            // 1. Prioritize HttpOnly cookie for web applications
+            if (context.Request.Cookies.TryGetValue("access_token", out var tokenFromCookie) 
+                && !string.IsNullOrWhiteSpace(tokenFromCookie))
+            {
+                context.Token = tokenFromCookie;
+            }
+            // 2. Fall back to standard Authorization: Bearer <token> (handled automatically by framework if context.Token is left null)
+            
+            return Task.CompletedTask;
+        }
+    };
 });
+
 
 // ============================================================================
 // LOAD JWT SETTINGS FROM .ENV (ONCE - NO DUPLICATE jwtSecret HERE)
@@ -142,11 +148,17 @@ Console.WriteLine($"JWT Settings loaded - Issuer: {jwtSettings.Issuer}, Expiry: 
 // ============================================================================
 // LOAD ADMIN KEY SETTINGS FROM .ENV
 // ============================================================================
+var adminMasterKey = Environment.GetEnvironmentVariable("ADMIN_MASTER_KEY");
+var adminAllowedKeysRaw = Environment.GetEnvironmentVariable("ADMIN_ALLOWED_KEYS");
+if (string.IsNullOrEmpty(adminMasterKey) || string.IsNullOrEmpty(adminAllowedKeysRaw))
+{
+    throw new InvalidOperationException("ADMIN_MASTER_KEY and ADMIN_ALLOWED_KEYS environment variables are required.");
+}
 var adminKeySettings = new AdminKeySettings
 {
-    MasterKey = Environment.GetEnvironmentVariable("ADMIN_MASTER_KEY") ?? "SUPER_SECRET_ADMIN_KEY_2024",
+    MasterKey = adminMasterKey,
     RequireForRegistration = bool.Parse(Environment.GetEnvironmentVariable("ADMIN_KEY_REQUIRE_FOR_REGISTRATION") ?? "true"),
-    AllowedKeys = (Environment.GetEnvironmentVariable("ADMIN_ALLOWED_KEYS") ?? "SUPER_SECRET_ADMIN_KEY_2024")
+    AllowedKeys = adminAllowedKeysRaw
         .Split(',', StringSplitOptions.RemoveEmptyEntries)
         .ToList()
 };
@@ -187,17 +199,12 @@ builder.Services.AddSingleton<IPasswordHasher, PasswordHasher>();
 builder.Services.AddSingleton<AuthService.Application.Interfaces.Security.IAdminKeyValidator, AuthService.Infrastructure.Security.AdminKeyValidator>();
 builder.Services.AddSingleton<IJwtGenerator, JwtGenerator>();
 
-// Register Token Blacklist Service
-// builder.Services.AddSingleton<IRedisCacheService, RedisCacheService>();
-// builder.Services.AddSingleton<ITokenBlacklistService, TokenBlacklistService>();
-
 // Register MediatR
 builder.Services.AddMediatR(cfg => {
     cfg.RegisterServicesFromAssembly(typeof(RegisterAdminHandler).Assembly);
 });
 
 builder.Services.AddEndpointsApiExplorer();
-
 
 // Swagger Configuration with XML documentation
 builder.Services.AddSwaggerGen(c =>
@@ -233,6 +240,14 @@ builder.Services.AddSwaggerGen(c =>
         Description = "Enter 'Bearer' followed by your JWT token"
     });
     
+    c.AddSecurityDefinition("ApiKey", new OpenApiSecurityScheme
+    {
+        Name = "X-Api-Key",
+        Type = SecuritySchemeType.ApiKey,
+        In = ParameterLocation.Header,
+        Description = "Internal service API key used by the notification-service polling the auth outbox."
+    });
+
     c.AddSecurityRequirement(new OpenApiSecurityRequirement
     {
         {
@@ -247,12 +262,7 @@ builder.Services.AddSwaggerGen(c =>
             Array.Empty<string>()
         }
     });
-
-
 });
-
-
-
 
 // Database Configuration - Read from .env
 var databaseUrl = Environment.GetEnvironmentVariable("DATABASE_URL")
@@ -268,7 +278,6 @@ builder.Services.Configure<DatabaseSettings>(options =>
     options.MaxOverflow = 10;
     options.OverrideMaxRetries = 6;
 });
-
 
 // Add after loading other settings
 var googleClientId = Environment.GetEnvironmentVariable("GOOGLE_CLIENT_ID");
@@ -290,6 +299,7 @@ builder.Services.AddScoped<ISocialUserRepository, SocialUserRepository>();
 // Register database services
 builder.Services.AddSingleton<IDatabaseConnectionManager, DatabaseConnectionManager>();
 builder.Services.AddTransient<IDatabaseStartupVerifier, DatabaseStartupVerifier>();
+builder.Services.AddSingleton<DatabaseConnectionHealthCheck>();
 
 // Configure DbContext with dynamic connection string
 builder.Services.AddDbContext<AppDbContext>((serviceProvider, options) =>
@@ -302,19 +312,17 @@ builder.Services.AddDbContext<AppDbContext>((serviceProvider, options) =>
     options.UseNpgsql(connectionString, npgsqlOptions =>
     {
         npgsqlOptions.EnableRetryOnFailure(
-            maxRetryCount: 3,
-            maxRetryDelay: TimeSpan.FromSeconds(5),
+            maxRetryCount: 6,
+            maxRetryDelay: TimeSpan.FromSeconds(30),
             errorCodesToAdd: null);
     });
 });
 
-
-// Health Checks
+// Health Checks - Enhanced with connection resilience
 builder.Services.AddHealthChecks()
     .AddNpgSql(databaseUrl, name: "database", tags: new[] { "ready", "live" })
-    .AddDbContextCheck<AppDbContext>("dbcontext", tags: new[] { "ready" });
-
-
+    .AddDbContextCheck<AppDbContext>("dbcontext", tags: new[] { "ready" })
+    .AddCheck<DatabaseConnectionHealthCheck>("database-connection", tags: new[] { "ready", "live" });
 
 // ============================================================================
 // CORS CONFIGURATION - PRODUCTION READY
@@ -323,19 +331,22 @@ builder.Services.AddCors(options =>
 {
     options.AddPolicy("ProductionCorsPolicy", policy =>
     {
-        // 🔐 Industrial Standard: Specific origins only, no wildcard with credentials
-        policy.WithOrigins(
-                "https://your-react-frontend.onrender.com",  // ⚠️ REPLACE with your actual React URL
-                "http://localhost:5173",                      // Vite React dev (local)
-                "http://localhost:3000",                      // Create React App / Next.js (local)
-                "http://localhost:4200"                       // Angular dev (optional)
-              )
-              .AllowAnyMethod()                               // GET, POST, PUT, DELETE, OPTIONS
-              .AllowAnyHeader()                               // Authorization, Content-Type, etc.
-              .AllowCredentials();                            // Required for JWT cookies/auth headers
+        // Allowed origins are configured via CORS_ALLOWED_ORIGINS (comma-separated).
+        // No hardcoded origins and no wildcard with credentials.
+        var allowedOrigins = (Environment.GetEnvironmentVariable("CORS_ALLOWED_ORIGINS") ?? string.Empty)
+            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+        if (allowedOrigins.Length > 0)
+        {
+            policy.WithOrigins(allowedOrigins)
+                  .AllowAnyMethod()
+                  .AllowAnyHeader()
+                  .AllowCredentials();
+        }
+        // If no origins are configured, no cross-origin requests are permitted (secure default).
     });
-    
-    // Keep AllowAll for development (optional, remove in production)
+
+    // Development-only permissive policy; never used in production.
     options.AddPolicy("DevelopmentCors", policy =>
     {
         policy.AllowAnyOrigin()
@@ -343,56 +354,6 @@ builder.Services.AddCors(options =>
               .AllowAnyHeader();
     });
 });
-
-// // CORS
-// builder.Services.AddCors(options =>
-// {
-//     options.AddPolicy("AllowAll", policy =>
-//     {
-//         policy.AllowAnyOrigin()
-//               .AllowAnyMethod()
-//               .AllowAnyHeader();
-//     });
-// });
-
-
-
-// ============================================================================
-// REDIS CACHE SETUP (For Token Blacklisting & Rate Limiting)
-// ============================================================================
-
-
-// // ============================================================================
-// // REDIS CACHE SETUP | FOR REDIS RENDER
-// // ============================================================================
-// var redisConnection = Environment.GetEnvironmentVariable("REDIS_CONNECTION");
-
-// if (string.IsNullOrEmpty(redisConnection))
-// {
-//     Console.WriteLine("WARNING: REDIS_CONNECTION not set.");
-//     redisConnection = "localhost:6379,abortConnect=False";
-// }
-// else
-// {
-//     // StackExchange.Redis doesn't accept redis:// or rediss:// URL format
-//     // Strip protocol prefix if present
-//     if (redisConnection.StartsWith("redis://"))
-//         redisConnection = redisConnection.Replace("redis://", "");
-//     else if (redisConnection.StartsWith("rediss://"))
-//         redisConnection = redisConnection.Replace("rediss://", "");
-    
-//     Console.WriteLine($"Redis configured: {redisConnection}");
-// }
-
-// builder.Services.AddStackExchangeRedisCache(options =>
-// {
-//     options.Configuration = redisConnection + ",abortConnect=False";
-//     options.InstanceName = "AuthService_";
-// });
-
-// builder.Services.AddSingleton<IRedisCacheService, RedisCacheService>();
-// builder.Services.AddSingleton<ITokenBlacklistService, TokenBlacklistService>();
-
 
 // ============================================================================
 // REDIS CACHE SETUP | FOR AIVEN REDIS 
@@ -429,9 +390,8 @@ builder.Services.AddStackExchangeRedisCache(options =>
     configOptions.EndPoints.Add(redisHost ?? "localhost", redisPort);
     configOptions.CertificateValidation += (_, _, _, errors) =>
     {
-        if (errors == System.Net.Security.SslPolicyErrors.None) return true;
-        Console.WriteLine($"Redis SSL: {errors}");
-        return true; // Trust Aiven Let's Encrypt cert
+        // Enforce TLS certificate validation. Do not trust invalid certificates.
+        return errors == System.Net.Security.SslPolicyErrors.None;
     };
     options.ConfigurationOptions = configOptions;
     options.InstanceName = "AuthService_";
@@ -440,214 +400,79 @@ builder.Services.AddStackExchangeRedisCache(options =>
 builder.Services.AddSingleton<IRedisCacheService, RedisCacheService>();
 builder.Services.AddSingleton<ITokenBlacklistService, TokenBlacklistService>();
 
-
-
 // ============================================================================
-// 1. RABBITMQ & CLOUD CONFIGURATION PARSING
+// BACKGROUND TASK ENGINES (OUTBOX WORKERS)
 // ============================================================================
-var rabbitMQHost = Environment.GetEnvironmentVariable("RABBITMQ_HOST") ?? "localhost";
-// 👇 Automatically enforces TLS port 5671 if cloud infrastructure is detected
-var defaultPort = rabbitMQHost.Contains("cloudamqp.com") ? "5671" : "5672";
-var rabbitMQPort = int.Parse(Environment.GetEnvironmentVariable("RABBITMQ_PORT") ?? defaultPort);
-var rabbitMQUser = Environment.GetEnvironmentVariable("RABBITMQ_USERNAME") ?? "guest";
-var rabbitMQPassword = Environment.GetEnvironmentVariable("RABBITMQ_PASSWORD") ?? "guest";
-var rabbitMQVHost = Environment.GetEnvironmentVariable("RABBITMQ_VIRTUAL_HOST") ?? "/";
-
-builder.Services.Configure<RabbitMQSettings>(options =>
-{
-    options.HostName = rabbitMQHost;
-    options.Port = rabbitMQPort;
-    options.UserName = rabbitMQUser;
-    options.Password = rabbitMQPassword;
-    options.VirtualHost = rabbitMQVHost;
-    options.UseSsl = rabbitMQHost.Contains("cloudamqp.com") || rabbitMQHost.Contains("aivencloud.com");
-    options.SslServerName = rabbitMQHost;
-});
-
-// ============================================================================
-// 2. MESSAGING CORE SERVICES INFRASTRUCTURE (SINGLETON CONNECTION PATTERNS)
-// ============================================================================
-// ─── THE CRITICAL CEILING SAFEGUARD ───
-// Manages your CloudAMQP socket connection pool as a strict single connection instance
-builder.Services.AddSingleton<RabbitMQConnectionManager>();
-
-// Lightweight publisher handles isolated message despatches cleanly over scoped channels
-builder.Services.AddScoped<IMessagePublisher, RabbitMQPublisher>();
-
-// The subscriber background consumer worker threads run continuously on startup
-builder.Services.AddHostedService<RabbitMQSubscriber>();
-
-
-
-// ============================================================================
-// KAFKA SETUP
-// ============================================================================
-var kafkaBootstrap = Environment.GetEnvironmentVariable("KAFKA_BOOTSTRAP_SERVERS");
-var kafkaUsername = Environment.GetEnvironmentVariable("KAFKA_USERNAME");
-var kafkaPassword = Environment.GetEnvironmentVariable("KAFKA_PASSWORD");
-var kafkaSecurityProtocol = Environment.GetEnvironmentVariable("KAFKA_SECURITY_PROTOCOL") ?? "SaslSsl";
-var kafkaSaslMechanism = Environment.GetEnvironmentVariable("KAFKA_SASL_MECHANISM") ?? "ScramSha256";
-var kafkaConsumerGroupId = Environment.GetEnvironmentVariable("KAFKA_CONSUMER_GROUP_ID") ?? "auth-service-group";
-var kafkaTopicPrefix = Environment.GetEnvironmentVariable("KAFKA_TOPIC_PREFIX") ?? "auth";
-
-if (!string.IsNullOrEmpty(kafkaBootstrap) && !kafkaBootstrap.Contains("localhost"))
-{
-    builder.Services.Configure<KafkaSettings>(options =>
-    {
-        options.BootstrapServers = kafkaBootstrap;
-        options.Username = kafkaUsername;
-        options.Password = kafkaPassword;
-        options.SecurityProtocol = kafkaSecurityProtocol;
-        options.SaslMechanism = kafkaSaslMechanism;
-        options.ConsumerGroupId = kafkaConsumerGroupId;
-        options.TopicPrefix = kafkaTopicPrefix;
-    });
-
-    builder.Services.AddSingleton<IKafkaProducer, KafkaProducer>();
-    builder.Services.AddHostedService<KafkaConsumer>();
-
-    Console.WriteLine($"✅ Kafka registered: {kafkaBootstrap} | Mechanism: {kafkaSaslMechanism}");
-}
-else
-{
-    Console.WriteLine("⚠️ Kafka not configured — running in graceful degradation mode.");
-    builder.Services.AddSingleton<IKafkaProducer, NullKafkaProducer>();
-}
-
-
-
-// ============================================================================
-// 3. BACKGROUND TASK ENGINES (OUTBOX WORKERS)
-// ============================================================================
-// 👇 Registers your outbox poller cleanly as a single native background runtime thread
-builder.Services.AddHostedService<OutboxProcessorService>();
-
+// NOTE: OutboxProcessorService removed - migrated to pull-based API model
+// notification-service now polls authservice via InterServiceOutboxController
 
 var app = builder.Build();
 
-// // Database Startup Verification
-// // Database Startup Verification
-// using (var scope = app.Services.CreateScope())
-// {
-//     var services = scope.ServiceProvider;
-//     var logger = services.GetRequiredService<ILogger<Program>>();
+// ============================================================================
+// 🔐 DATABASE STARTUP VERIFICATION (With Free-Tier Resilience)
+// ============================================================================
+using (var scope = app.Services.CreateScope())
+{
+    var services = scope.ServiceProvider;
+    var logger = services.GetRequiredService<ILogger<Program>>();
     
-//     try
-//     {
-//         var dbContext = services.GetRequiredService<AppDbContext>();
-//         var startupVerifier = services.GetRequiredService<IDatabaseStartupVerifier>();
-        
-//         logger.LogInformation("Verifying Neon database connection...");
-//         var isDbReady = await startupVerifier.VerifyAndWakeDatabaseAsync(dbContext);
-        
-//         if (!isDbReady)
-//         {
-//             logger.LogCritical("Neon database connection failed. Application shutting down.");
-//             Environment.Exit(1);
-//         }
-        
-//         logger.LogInformation("Neon database connection verified.");
-
-
-
-       // ============================================================================
-    // 🔐 DATABASE STARTUP VERIFICATION (With Free-Tier Resilience)
-    // ============================================================================
-    using (var scope = app.Services.CreateScope())
+    // 1. NEON DATABASE CIRCUIT BREAKER LOGIC
+    try
     {
-        var services = scope.ServiceProvider;
-        var logger = services.GetRequiredService<ILogger<Program>>();
+        var dbContext = services.GetRequiredService<AppDbContext>();
+        var startupVerifier = services.GetRequiredService<IDatabaseStartupVerifier>();
         
-        // 1. NEON DATABASE CIRCUIT BREAKER LOGIC
-        try
+        logger.LogInformation("Verifying Neon database connection with strict circuit breaker resilience...");
+        
+        var isDbReady = await startupVerifier.VerifyAndWakeDatabaseAsync(dbContext);
+        
+        if (!isDbReady)
         {
-            var dbContext = services.GetRequiredService<AppDbContext>();
-            var startupVerifier = services.GetRequiredService<IDatabaseStartupVerifier>();
-            
-            logger.LogInformation("Verifying Neon database connection with strict circuit breaker resilience...");
-            
-            var isDbReady = await startupVerifier.VerifyAndWakeDatabaseAsync(dbContext);
-            
-            if (!isDbReady)
-            {
-                // 🧠 Rules Applied: Circuit Breaker Pattern
-                // Warn but NEVER crash the application using Environment.Exit(1). 
-                // Bypassing ensures the container stays alive on Render!
-                logger.LogWarning("⚠️ Neon database connection pool is cold or delayed. Bypassing startup check to maintain container stability.");
-            }
-            else
-            {
-                logger.LogInformation("✅ Neon database connection successfully verified on cold boot.");
-            }
+            logger.LogWarning("⚠️ Neon database connection pool is cold or delayed. Bypassing startup check to maintain container stability.");
         }
-        catch (Exception ex)
+        else
         {
-            logger.LogWarning(ex, "⚠️ Critical infrastructure exception intercepted during database startup verification. Bypassing boot block.");
+            logger.LogInformation("✅ Neon database connection successfully verified on cold boot.");
         }
+    }
+    catch (Exception ex)
+    {
+        logger.LogWarning(ex, "⚠️ Critical infrastructure exception intercepted during database startup verification. Bypassing boot block.");
+    }
 
-        // 2. REDIS CONFIGURATION MONITORING LOGIC
-        try
+
+    // 2. REDIS CONFIGURATION MONITORING LOGIC
+    try
+    {
+        var cache = services.GetRequiredService<IDistributedCache>();
+        var testKey = "startup:ping";
+        
+        await cache.SetStringAsync(testKey, "pong", new DistributedCacheEntryOptions
         {
-            var cache = services.GetRequiredService<IDistributedCache>();
-            var testKey = "startup:ping";
-            
-            await cache.SetStringAsync(testKey, "pong", new DistributedCacheEntryOptions
-            {
-                AbsoluteExpirationRelativeToNow = TimeSpan.FromSeconds(30)
-            });
-            
-            var result = await cache.GetStringAsync(testKey);
-            if (result == "pong")
-            {
-                logger.LogInformation("✅ Redis connected and working successfully");
-            }
-            else
-            {
-                logger.LogWarning("⚠️ Redis SET succeeded but GET returned unexpected value");
-            }
-        }
-        catch (Exception ex)
+            AbsoluteExpirationRelativeToNow = TimeSpan.FromSeconds(30)
+        });
+        
+        // Null-coalescing fix for warning CS8600
+        var result = await cache.GetStringAsync(testKey) ?? string.Empty;
+        if (result == "pong")
         {
-            logger.LogError(ex, "❌ Redis connection FAILED at startup - token blacklisting will not work");
+            logger.LogInformation("✅ Redis connected and working successfully");
         }
-    } // 🔐 Sealing the scope using block cleanly with all brackets balanced perfectly
+        else
+        {
+            logger.LogWarning("⚠️ Redis SET succeeded but GET returned unexpected value");
+        }
+    }
+    catch (Exception ex)
+    {
+        logger.LogError(ex, "❌ Redis connection FAILED at startup - token blacklisting will not work");
+    }
 
-
-
-// using (var scope = app.Services.CreateScope())
-// {
-//     var services = scope.ServiceProvider;
-//     var logger = services.GetRequiredService<ILogger<Program>>();
-    
-//     try
-//     {
-//         var dbContext = services.GetRequiredService<AppDbContext>();
-//         var startupVerifier = services.GetRequiredService<IDatabaseStartupVerifier>();
-        
-//         logger.LogInformation("Verifying Neon database connection...");
-//         var isDbReady = await startupVerifier.VerifyAndWakeDatabaseAsync(dbContext);
-        
-//         if (!isDbReady)
-//         {
-//             logger.LogCritical("Neon database connection failed. Application shutting down.");
-//             Environment.Exit(1);
-//         }
-        
-//         logger.LogInformation("Neon database connection verified.");
-        
-//     }
-//     catch (Exception ex)
-//     {
-//         logger.LogCritical(ex, "Database initialization failed. Application shutting down.");
-//         Environment.Exit(1);
-//     }
-// }
-
+}
 
 // ============================================================================
 // SWAGGER CONFIGURATION - PRODUCTION READY WITH DIRECT PUBLIC ROUTING
 // ============================================================================
-// Only enable Swagger if explicitly configured (set ENABLE_SWAGGER = true in Render env)
 var enableSwagger = Environment.GetEnvironmentVariable("ENABLE_SWAGGER") == "true";
 
 if (enableSwagger)
@@ -657,19 +482,9 @@ if (enableSwagger)
     {
         if (context.Request.Path.StartsWithSegments("/swagger"))
         {
-            // CRITICAL: Allow swagger.json to load without authentication
-            // The UI authenticates once, but needs to fetch the JSON file separately
-            if (context.Request.Path.Value?.EndsWith("swagger.json") == true)
-            {
-                await next.Invoke();
-                return;
-            }
-
-            // NO FALLBACK - MUST be set in environment variables
             var expectedUser = Environment.GetEnvironmentVariable("SWAGGER_ADMIN_USER");
             var expectedPass = Environment.GetEnvironmentVariable("SWAGGER_ADMIN_PASSWORD");
             
-            // If credentials not set in environment, block all access
             if (string.IsNullOrEmpty(expectedUser) || string.IsNullOrEmpty(expectedPass))
             {
                 context.Response.StatusCode = 500;
@@ -685,7 +500,9 @@ if (enableSwagger)
                 {
                     var encodedCredentials = authHeader.Substring(6).Trim();
                     var credentials = System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(encodedCredentials)).Split(':');
-                    if (credentials.Length == 2 && credentials[0] == expectedUser && credentials[1] == expectedPass)
+                    if (credentials.Length == 2 &&
+                        FixedTimeEquals(credentials[0], expectedUser) &&
+                        FixedTimeEquals(credentials[1], expectedPass))
                     {
                         await next.Invoke();
                         return;
@@ -694,7 +511,6 @@ if (enableSwagger)
                 catch { /* Invalid base64 handling */ }
             }
 
-            // Credentials missing or wrong
             context.Response.StatusCode = 401;
             context.Response.Headers.Append("WWW-Authenticate", "Basic realm=\"Secure Swagger Documentation\"");
             context.Response.ContentType = "text/plain";
@@ -705,9 +521,6 @@ if (enableSwagger)
         await next.Invoke();
     });
 
-    // 🧠 Rules Applied: Direct Native Discovery
-    // Removed all custom gateway URL variables, environment throws, and pre-serialization filters.
-    // This allows Swagger to naturally execute requests straight against your public container URL.
     Console.WriteLine("Swagger initialized using direct native container address rules.");
 
     app.UseSwagger();
@@ -718,32 +531,6 @@ if (enableSwagger)
         options.RoutePrefix = "swagger";
     });
 }
-
-
-// app.UseSwagger();
-// app.UseSwaggerUI(c =>
-// {
-//     c.SwaggerEndpoint("/swagger/v1/swagger.json", "Auth Service API v1");
-//     c.RoutePrefix = "swagger";
-// });
-
-// // Optional: Add security for Swagger in production
-// if (!app.Environment.IsDevelopment())
-// {
-//     // You can add basic auth or disable completely if concerned
-//     // For now, let's keep it accessible for testing
-// }
-
-// // app.UseSwagger();
-// // app.UseSwaggerUI(c =>
-// // {
-// //     c.SwaggerEndpoint("/swagger/v1/swagger.json", "AuthService API v1");
-// //     c.RoutePrefix = "swagger";
-// // });
-
-
-
-
 
 app.UseHttpsRedirection();
 
@@ -757,19 +544,13 @@ else
     app.UseCors("DevelopmentCors");
 }
 
-// app.UseHttpsRedirection();
-// app.UseCors("AllowAll");
-
-
-
-
-// IMPORTANT: Authentication MUST come before Authorization
-// app.UseMiddleware<GatewaySecretMiddleware>(); 
+app.UseMiddleware<RateLimitingMiddleware>();
 app.UseAuthentication();
 app.UseMiddleware<JwtBlacklistMiddleware>();
 app.UseAuthorization();
 
 app.MapControllers();
+
 
 // Map health checks
 app.MapHealthChecks("/health/ready", new Microsoft.AspNetCore.Diagnostics.HealthChecks.HealthCheckOptions
@@ -799,3 +580,14 @@ app.MapHealthChecks("/health/live", new Microsoft.AspNetCore.Diagnostics.HealthC
 });
 
 app.Run();
+
+static bool FixedTimeEquals(string a, string b)
+{
+    if (a.Length != b.Length) return false;
+    var diff = 0;
+    for (var i = 0; i < a.Length; i++)
+    {
+        diff |= a[i] ^ b[i];
+    }
+    return diff == 0;
+}

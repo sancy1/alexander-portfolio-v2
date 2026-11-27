@@ -1,0 +1,9 @@
+<Solution>
+  <Project Path="LandingPageService.API/LandingPageService.API.csproj" />
+  <Project Path="LandingPageService.Application/LandingPageService.Application.csproj" />
+  <Project Path="LandingPageService.Domain/LandingPageService.Domain.csproj" />
+  <Project Path="LandingPageService.Infrastructure/LandingPageService.Infrastructure.csproj" />
+  <Project Path="LandingPageService.Tests/LandingPageService.Tests.csproj" />
+  <Project Path="LandingPageService.API.Tests/LandingPageService.API.Tests.csproj" />
+  <Project Path="LandingPageService.IntegrationTests/LandingPageService.IntegrationTests.csproj" />
+</Solution>

@@ -1,3 +1,6 @@
+// auth-service: UpdateSocialPublicProfileHandler.cs
+// Purpose: Handles updating social user public profile
+
 using MediatR;
 using System;
 using System.Text.Json;
@@ -67,11 +70,8 @@ public sealed class UpdateSocialPublicProfileHandler : IRequestHandler<UpdateSoc
             timestamp = DateTime.UtcNow
         };
 
-        // 📬 Post Office Layer: Broadcast real-time notifications to update cache blocks or down-stream dependencies
-        await OutboxHelper.AddToOutboxAsync(_outboxRepository, "social.user.profile_updated", "user.profile_updated", "rabbitmq", profileChangedEvent);
-
-        // 🗄️ Big Archive Layer: Log chronological timeline entry to Aiven cluster disk permanently
-        await OutboxHelper.AddToOutboxAsync(_outboxRepository, "auth-events", "social.user.profile_updated", "kafka", profileChangedEvent);
+        // 📬 Single Outbox Entry: Event will be polled by notification-service
+        await OutboxHelper.AddToOutboxAsync(_outboxRepository, "social.user.profile_updated", "user.profile_updated", profileChangedEvent);
 
         // 🏗️ Rules Applied: SINGLE UNIFIED ATOMIC DATABASE TRANSACTION COMMIT BOUNDARY
         // This ensures your database changes and outbox event logs succeed or fail together.

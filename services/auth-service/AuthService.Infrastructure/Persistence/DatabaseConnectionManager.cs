@@ -75,7 +75,6 @@ public class DatabaseConnectionManager : IDatabaseConnectionManager
                 builder.MinPoolSize = 1;
                 builder.MaxPoolSize = 5;
                 builder.SslMode = SslMode.Require;
-                builder.TrustServerCertificate = true;
                 break;
 
             case DatabaseProfile.EnterpriseInstance:
@@ -95,7 +94,7 @@ public class DatabaseConnectionManager : IDatabaseConnectionManager
 
         builder.CommandTimeout = 30;
         builder.Timeout = 15;
-        builder.ConnectionIdleLifetime = 300;
+        builder.ConnectionIdleLifetime = 600; // Increased from 300 to 600 for Neon DB stability
 
         return builder.ToString();
     }

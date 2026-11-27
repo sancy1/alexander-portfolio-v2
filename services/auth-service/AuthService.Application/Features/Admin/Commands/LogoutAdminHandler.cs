@@ -185,22 +185,11 @@ public sealed class LogoutAdminHandler : IRequestHandler<LogoutAdminCommand, boo
             severity = "Low"
         };
 
-        // Post Office Workflow: Real-time broadcast notification channels
+        // 📬 Single Outbox Entry: Event will be polled by notification-service
         await OutboxHelper.AddToOutboxAsync(
             _outboxRepository,
             eventType: "admin.loggedout",
             routingKey: "admin.loggedout",
-            broker: "rabbitmq",
-            payload: logoutPayload,
-            userId: targetUserId,
-            userType: "admin");
-
-        // Big Archive Workflow: Chronological operational compliance history trace
-        await OutboxHelper.AddToOutboxAsync(
-            _outboxRepository,
-            eventType: "auth-events",
-            routingKey: "admin.loggedout",
-            broker: "kafka",
             payload: logoutPayload,
             userId: targetUserId,
             userType: "admin");

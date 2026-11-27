@@ -1,24 +1,26 @@
 // File: internal/infrastructure/database/postgres.go
+// Purpose: Database connection management and migration handling
+// Layer: Infrastructure
+
 package database
 
 import (
 	"context"
 	"fmt"
-	"time" // Added missing time package
+	"time"
 
 	"github.com/sancy1/alexander-portfolio-v2/services/notification-service/internal/config"
 	"github.com/sancy1/alexander-portfolio-v2/services/notification-service/migrations"
 	"github.com/sancy1/alexander-portfolio-v2/services/notification-service/pkg/logger"
 )
 
-// PostgresDB cleanly extends our unified DatabaseConnection pool manager
+// PostgresDB extends our unified DatabaseConnection pool manager
 type PostgresDB struct {
 	Conn *DatabaseConnection
 }
 
-// NewPostgresDB initializes the enhanced sqlx connection manager and auto-executes structural migrations
+// NewPostgresDB initializes the sqlx connection manager and executes migrations
 func NewPostgresDB(cfg *config.Config) (*PostgresDB, error) {
-	// Initialize our robust database connection manager
 	dbConn, err := NewDatabaseConnection(cfg)
 	if err != nil {
 		return nil, fmt.Errorf("failed to spin up core database connectivity engine: %w", err)
@@ -28,24 +30,31 @@ func NewPostgresDB(cfg *config.Config) (*PostgresDB, error) {
 		Conn: dbConn,
 	}
 
-	// Create execution context boundary for transactional schema assembly passes
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
+	// Verify database connection health
+	if err := db.Conn.DB.PingContext(ctx); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("database connectivity health check failed: %w", err)
+	}
+
+	logger.Info("✅ Database connection pool successfully verified.")
+
 	// Execute transactional structural setup
 	if err := db.Migrate(ctx); err != nil {
-		db.Close()
+		_ = db.Close()
 		return nil, fmt.Errorf("schema auto-migration engine execution pass aborted: %w", err)
 	}
 
 	return db, nil
 }
 
-// Migrate reads your embedded initialization schema scripts and registers objects safely on Neon
+// Migrate reads embedded initialization schema scripts and executes them
 func (db *PostgresDB) Migrate(ctx context.Context) error {
 	logger.Info("🔄 Inspecting data storage layer structures. Syncing migrations...")
 
-	// Execute your raw schema DDL script directly through our active sqlx pool manager
+	// Execute raw schema DDL script directly through our active sqlx pool manager
 	_, err := db.Conn.DB.ExecContext(ctx, migrations.InitSchemaSQL)
 	if err != nil {
 		return fmt.Errorf("failed executing initialization schema sequence: %w", err)

@@ -257,29 +257,18 @@ public sealed class DeleteSocialUserHandler : IRequestHandler<DeleteSocialUserCo
         // ====================================================================
         if (request.PermanentDelete)
         {
-            // 🗄️ Big Archive: Log chronological timeline entry to disk permanently
-            await OutboxHelper.AddToOutboxAsync(
-                _outboxRepository,
-                eventType: "auth-events",
-                routingKey: "social.user.permanently_deleted",
-                broker: "kafka",
-                payload: deletionPayload,
-                userId: user.Id.ToString(),
-                userType: "social-user");
-
-            // 📬 Post Office: Broadcast deletion event so other microservices drop user references
+            // � Single Outbox Entry: Event will be polled by notification-service
             await OutboxHelper.AddToOutboxAsync(
                 _outboxRepository,
                 eventType: "social.user.permanently_deleted",
                 routingKey: "social.user.permanently_deleted",
-                broker: "rabbitmq",
                 payload: deletionPayload,
                 userId: user.Id.ToString(),
                 userType: "social-user");
-            
+
             // Queue destruction inside the EF Core entity tracker
             _socialUserRepository.Delete(user);
-            
+
             // 🏗️ Single Atomic Transaction Commit
             await _unitOfWork.SaveChangesAsync(cancellationToken);
             
@@ -311,26 +300,15 @@ public sealed class DeleteSocialUserHandler : IRequestHandler<DeleteSocialUserCo
         // ====================================================================
         else
         {
-            // 📬 Post Office Channel
+            // 📬 Single Outbox Entry: Event will be polled by notification-service
             await OutboxHelper.AddToOutboxAsync(
                 _outboxRepository,
                 eventType: "social.user.soft_deleted",
                 routingKey: "social.user.soft_deleted",
-                broker: "rabbitmq",
                 payload: deletionPayload,
                 userId: user.Id.ToString(),
                 userType: "social-user");
 
-            // 🗄️ Big Archive Channel
-            await OutboxHelper.AddToOutboxAsync(
-                _outboxRepository,
-                eventType: "security-audit-logs",
-                routingKey: "social.user.soft_deleted",
-                broker: "kafka",
-                payload: deletionPayload,
-                userId: user.Id.ToString(),
-                userType: "social-user");
-            
             user.SoftDelete(request.Reason ?? "User requested deletion");
             _socialUserRepository.Update(user);
 

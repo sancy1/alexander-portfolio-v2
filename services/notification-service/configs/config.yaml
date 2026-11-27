@@ -8,3 +8,7 @@ app:
   env: "development"
   name: "notification-service"
   version: "1.0.0"
+
+auth_service:
+  url: "http://localhost:5000"
+  api_key: "***REMOVED-ROTATE***"

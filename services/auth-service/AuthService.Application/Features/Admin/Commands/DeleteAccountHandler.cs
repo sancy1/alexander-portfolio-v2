@@ -258,22 +258,11 @@ public sealed class DeleteAccountHandler : IRequestHandler<DeleteAccountCommand,
         // ====================================================================
         if (request.PermanentDelete)
         {
-            // Using standardized EventEnvelope for Kafka (Permanent Chronological Timeline Log)
-            await OutboxHelper.AddToOutboxAsync(
-                _outboxRepository,
-                eventType: "auth-events",
-                routingKey: "admin.account.permanently_deleted",
-                broker: "kafka",
-                payload: deletionPayload,
-                userId: admin.Id.ToString(),
-                userType: "admin");
-
-            // Using standardized EventEnvelope for RabbitMQ (Real-time notification engine)
+            // 📬 Single Outbox Entry: Event will be polled by notification-service
             await OutboxHelper.AddToOutboxAsync(
                 _outboxRepository,
                 eventType: "admin.account.permanently_deleted",
                 routingKey: "admin.account.permanently_deleted",
-                broker: "rabbitmq",
                 payload: deletionPayload,
                 userId: admin.Id.ToString(),
                 userType: "admin");
@@ -311,26 +300,15 @@ public sealed class DeleteAccountHandler : IRequestHandler<DeleteAccountCommand,
         // ====================================================================
         else
         {
-            // Using standardized EventEnvelope for RabbitMQ (Real-time notification engine)
+            // 📬 Single Outbox Entry: Event will be polled by notification-service
             await OutboxHelper.AddToOutboxAsync(
                 _outboxRepository,
                 eventType: "admin.account.soft_deleted",
                 routingKey: "admin.account.soft_deleted",
-                broker: "rabbitmq",
                 payload: deletionPayload,
                 userId: admin.Id.ToString(),
                 userType: "admin");
 
-            // Using standardized EventEnvelope for Kafka (Permanent compliance logging)
-            await OutboxHelper.AddToOutboxAsync(
-                _outboxRepository,
-                eventType: "security-audit-logs",
-                routingKey: "admin.account.soft_deleted",
-                broker: "kafka",
-                payload: deletionPayload,
-                userId: admin.Id.ToString(),
-                userType: "admin");
-            
             admin.SoftDelete(request.Reason ?? "User requested deletion");
             _adminRepository.Update(admin);
 

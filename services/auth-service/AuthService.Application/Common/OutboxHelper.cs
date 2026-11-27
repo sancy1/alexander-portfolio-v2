@@ -105,13 +105,12 @@ public static class OutboxHelper
     };
 
     // ============================================================================
-    // METHOD 1: ORIGINAL VERSION (Preserved for seamless fallback integration)
+    // METHOD 1: SIMPLIFIED VERSION (No broker - single row per event)
     // ============================================================================
     public static async Task AddToOutboxAsync(
         IOutboxRepository outboxRepository,
         string eventType,
         string routingKey,
-        string broker,
         object payload)
     {
         var outboxMessage = new OutboxMessage
@@ -119,7 +118,7 @@ public static class OutboxHelper
             Id = Guid.NewGuid(),
             EventType = eventType,
             RoutingKey = routingKey,
-            Broker = broker?.ToLowerInvariant() ?? "kafka", // Defensive fallback protection
+            Broker = "api",
             Payload = JsonSerializer.Serialize(payload, SerializerOptions),
             CreatedAt = DateTime.UtcNow,
             RetryCount = 0,
@@ -130,21 +129,20 @@ public static class OutboxHelper
     }
 
     // ============================================================================
-    // METHOD 2: LEGACY COMPATIBILITY VERSION (Preserved unchanged)
+    // METHOD 2: UNIT-OF-WORK COMPATIBILITY VERSION
     // ============================================================================
     public static async Task AddToOutboxAsync(
         IOutboxRepository outboxRepository,
-        IUnitOfWork unitOfWork, 
+        IUnitOfWork unitOfWork,
         string eventType,
         string routingKey,
-        string broker,
         object payload)
     {
-        await AddToOutboxAsync(outboxRepository, eventType, routingKey, broker, payload);
+        await AddToOutboxAsync(outboxRepository, eventType, routingKey, payload);
     }
 
     // ============================================================================
-    // METHOD 3: NEW STRONGLY-TYPED STANDARDIZED ENVELOPE VERSION
+    // METHOD 3: NEW STRONGLY-TYPED STANDARDIZED ENVELOPE VERSION (No broker)
     // ============================================================================
     /// <summary>
     /// Adds an event to the outbox using the generic, standardized EventEnvelope format.
@@ -155,7 +153,6 @@ public static class OutboxHelper
         IOutboxRepository outboxRepository,
         string eventType,
         string routingKey,
-        string broker,
         TPayload payload,
         string? userId = null,
         string? userType = null,
@@ -177,7 +174,7 @@ public static class OutboxHelper
             Id = Guid.Parse(envelope.EventId), // 🧠 Synchronization Rule: Keeps DB Primary Key matching the internal JSON eventId
             EventType = eventType,
             RoutingKey = routingKey,
-            Broker = broker?.ToLowerInvariant() ?? "kafka",
+            Broker = "api", // Changed from kafka/rabbitmq to api for pull-based architecture
             Payload = JsonSerializer.Serialize(envelope, SerializerOptions),
             CreatedAt = DateTime.UtcNow,
             RetryCount = 0,
@@ -188,7 +185,7 @@ public static class OutboxHelper
     }
 
     // ============================================================================
-    // METHOD 4: STANDARDIZED ENVELOPE WITH UNITOFWORK OVERLOAD
+    // METHOD 4: STANDARDIZED ENVELOPE WITH UNITOFWORK OVERLOAD (No broker)
     // ============================================================================
     /// <summary>
     /// Adds an event to the outbox using the standardized generic EventEnvelope format within an explicit Unit of Work context.
@@ -199,13 +196,12 @@ public static class OutboxHelper
         IUnitOfWork unitOfWork,
         string eventType,
         string routingKey,
-        string broker,
         TPayload payload,
         string? userId = null,
         string? userType = null,
         string? correlationId = null) where TPayload : class
     {
         // Directly delegates to Method 3 to maintain a clean DRY architecture
-        await AddToOutboxAsync(outboxRepository, eventType, routingKey, broker, payload, userId, userType, correlationId);
+        await AddToOutboxAsync(outboxRepository, eventType, routingKey, payload, userId, userType, correlationId);
     }
 }

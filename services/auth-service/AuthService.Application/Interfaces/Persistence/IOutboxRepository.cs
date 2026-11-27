@@ -13,4 +13,5 @@ public interface IOutboxRepository
     Task UpdateAsync(OutboxMessage message);
     Task<int> GetPendingCountAsync();
     Task CleanupProcessedMessagesAsync(int daysToKeep = 7);
+    Task MarkMessagesAsProcessedAsync(List<Guid> messageIds);
 }

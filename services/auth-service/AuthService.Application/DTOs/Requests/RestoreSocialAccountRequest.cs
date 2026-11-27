@@ -7,4 +7,5 @@ namespace AuthService.Application.DTOs.Requests;
 public class RestoreSocialAccountRequest
 {
     public string Email { get; set; } = string.Empty;
+    public string AdminKey { get; set; } = string.Empty;
 }

@@ -10,4 +10,6 @@ public interface IJwtGenerator
 {
     string GenerateAdminToken(Admin admin);
     string GenerateUserToken(SocialUser user);
+    string GenerateRegistrationToken(Guid userId);
+    Guid? ValidateRegistrationToken(string token);
 }

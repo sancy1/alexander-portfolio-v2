@@ -33,13 +33,11 @@ public class AdminUnblockSocialUserHandler : IRequestHandler<AdminUnblockSocialU
         _socialUserRepository.Update(user);
         await _unitOfWork.SaveChangesAsync(cancellationToken);
 
-        // Log user unblocked event to Kafka via Outbox
+        // Single outbox row for the API-based delivery model
         await OutboxHelper.AddToOutboxAsync(
             _outboxRepository,
-            _unitOfWork,
             "user.unblocked",
             "user.unblocked",
-            "kafka",
             new
             {
                 eventType = "user.unblocked",

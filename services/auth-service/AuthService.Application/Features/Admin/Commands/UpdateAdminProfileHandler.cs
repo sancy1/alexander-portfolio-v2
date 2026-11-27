@@ -218,28 +218,17 @@ public sealed class UpdateAdminProfileHandler : IRequestHandler<UpdateAdminProfi
                 severity = "Low"
             };
 
-            // 📬 Post Office: Real-time broadcast notification outbox sync
+            // 📬 Single Outbox Entry: Event will be polled by notification-service
             await OutboxHelper.AddToOutboxAsync(
                 _outboxRepository,
                 eventType: "admin.profile.updated",
                 routingKey: "admin.profile.updated",
-                broker: "rabbitmq",
-                payload: profileUpdatePayload,
-                userId: admin.Id.ToString(),
-                userType: "admin");
-
-            // 🗄️ Big Archive: Log chronological application history permanently to disk
-            await OutboxHelper.AddToOutboxAsync(
-                _outboxRepository,
-                eventType: "auth-events",
-                routingKey: "admin.profile.updated",
-                broker: "kafka",
                 payload: profileUpdatePayload,
                 userId: admin.Id.ToString(),
                 userType: "admin");
         }
 
-        // 🏗️ Admin updates and outbox lines commit in one singular PostgreSQL transaction block
+        // 🏗️ Admin updates and outbox commit in one singular PostgreSQL transaction block
         await _unitOfWork.SaveChangesAsync(cancellationToken);
 
         return new UpdateAdminProfileResponse

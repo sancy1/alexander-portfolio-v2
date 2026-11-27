@@ -9,11 +9,11 @@ namespace AuthService.Application.Interfaces.Messaging;
 public sealed class NullKafkaProducer : IKafkaProducer
 {
     public Task ProduceAsync(string topic, string payload, CancellationToken cancellationToken = default) 
-        => Task.CompletedTask;
+        => Task.FromException(new InvalidOperationException($"Kafka is not configured; cannot publish to topic '{topic}'."));
 
     public Task ProduceAsync<T>(string topic, T payload, CancellationToken cancellationToken = default) where T : class 
-        => Task.CompletedTask;
+        => Task.FromException(new InvalidOperationException($"Kafka is not configured; cannot publish to topic '{topic}'."));
 
     public Task ProduceAuditLogAsync<T>(T auditLog, CancellationToken cancellationToken = default) where T : class 
-        => Task.CompletedTask;
+        => Task.FromException(new InvalidOperationException("Kafka is not configured; cannot publish audit log."));
 }

@@ -1,15 +1,14 @@
 <div align="center">
 
-# 🔐 Auth Service — Authentication Microservice
+# 🔐 Alexander Portfolio — Auth + Notification Service Stack
 
-![.NET](https://img.shields.io/badge/.NET-9.0-512BD4?style=for-the-badge&logo=dotnet&logoColor=white)
-![C#](https://img.shields.io/badge/C%23-12.0-239120?style=for-the-badge&logo=csharp&logoColor=white)
+![.NET](https://img.shields.io/badge/.NET-10-512BD4?style=for-the-badge&logo=dotnet&logoColor=white)
+![Go](https://img.shields.io/badge/Go-1.22%2B-00ADD8?style=for-the-badge&logo=go&logoColor=white)
 ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-4169E1?style=for-the-badge&logo=postgresql&logoColor=white)
 ![Redis](https://img.shields.io/badge/Redis-7.0-DC382D?style=for-the-badge&logo=redis&logoColor=white)
 ![JWT](https://img.shields.io/badge/JWT-Bearer-000000?style=for-the-badge&logo=jsonwebtokens&logoColor=white)
-![Coverage](https://img.shields.io/badge/coverage-85%25-brightgreen?style=for-the-badge)
 
-### 🚀 Handles authentication, authorization, and user management for the Alexander Portfolio platform
+### 🚀 Current app state: transactional outbox + HTTP polling between auth-service and notification-service
 
 </div>
 
@@ -20,14 +19,13 @@
 - [🎯 Features](#-features)
 - [🏗️ Architecture](#️-architecture)
 - [🚀 Quick Start](#-quick-start)
+- [🔄 Service Integration](#-service-integration)
 - [📡 API Endpoints](#-api-endpoints)
 - [🔐 Authentication](#-authentication)
 - [🗄️ Database Schema](#️-database-schema)
-- [📨 Message Brokers](#-message-brokers)
 - [🧪 Testing](#-testing)
 - [🐳 Docker](#-docker)
 - [📊 API Documentation](#-api-documentation)
-- [🔧 Troubleshooting](#-troubleshooting)
 
 ---
 
@@ -35,89 +33,60 @@
 
 ## ✅ Implemented Features
 
-| Category | Features |
-|----------|----------|
-| 🔐 Admin Authentication | Register, Login, Logout, JWT Tokens |
-| 🌍 Social Authentication | Google OAuth, GitHub OAuth |
-| 👤 Profile Management | View, Update, Avatar Upload (Cloudinary) |
-| 🔑 Password Operations | Change password, Reset with admin key |
-| 🗑️ Account Management | Soft delete (30 days), Hard delete, Restore |
-| 🛡️ Admin Controls | Block/Unblock social users, Delete social users |
-| ⚡ Security | Redis token blacklist, Rate limiting |
-| 📡 Audit Logging | Kafka event streaming |
-| 📨 Service Communication | RabbitMQ event publishing |
+| Category                 | Features                                                |
+| ------------------------ | ------------------------------------------------------- |
+| 🔐 Admin Authentication  | Register, Login, Logout, JWT Tokens                     |
+| 🌍 Social Authentication | Google OAuth, GitHub OAuth                              |
+| 👤 Profile Management    | View, Update, Avatar Upload (Cloudinary)                |
+| 🔑 Password Operations   | Change password, Reset with admin key                   |
+| 🗑️ Account Management    | Soft delete (30 days), Hard delete, Restore             |
+| 🛡️ Admin Controls        | Block/Unblock social users, Delete social users         |
+| ⚡ Security              | Redis token blacklist, Rate limiting                    |
+| � Outbox Pattern         | Transactional event persistence in PostgreSQL           |
+| 🔄 Service Integration   | Auth outbox polled over HTTP by notification-service    |
+| 📣 Notifications         | In-app notifications, unread counts, WebSocket delivery |
 
 ---
 
 ## 📈 Performance Metrics
 
-| Metric | Value |
-|--------|-------|
-| ⚡ JWT Generation | `< 10ms` |
-| 🗄️ Database Query | `< 50ms` |
-| 🚀 Redis Lookup | `< 1ms` |
+| Metric                | Value     |
+| --------------------- | --------- |
+| ⚡ JWT Generation     | `< 10ms`  |
+| 🗄️ Database Query     | `< 50ms`  |
+| 🚀 Redis Lookup       | `< 1ms`   |
 | 🌐 API Response (avg) | `< 100ms` |
 
 ---
 
 # 🏗️ Architecture
 
-## 🧩 Clean Architecture Layers
+## 🧩 Current Architecture
 
 ```text
-┌─────────────────────────────────────────────────────────────┐
-│                     API Layer (Controllers)                │
-│                                                             │
-│  • Request/Response handling                               │
-│  • Swagger documentation                                   │
-│  • JWT middleware                                          │
-├─────────────────────────────────────────────────────────────┤
-│                 Application Layer (CQRS)                   │
-│                                                             │
-│  • Commands & Queries                                      │
-│  • Handlers                                                │
-│  • Validators (FluentValidation)                           │
-│  • DTOs                                                    │
-├─────────────────────────────────────────────────────────────┤
-│                    Domain Layer (Core)                     │
-│                                                             │
-│  • Entities (Admin, SocialUser)                            │
-│  • Value Objects                                           │
-│  • Enums                                                   │
-│  • Domain Exceptions                                       │
-├─────────────────────────────────────────────────────────────┤
-│                  Infrastructure Layer                      │
-│                                                             │
-│  • EF Core + PostgreSQL                                    │
-│  • JWT / BCrypt / AdminKey                                 │
-│  • Redis caching                                           │
-│  • RabbitMQ / Kafka / Outbox                               │
-│  • Cloudinary / OAuth integrations                         │
-└─────────────────────────────────────────────────────────────┘
+┌────────────────────────────────────────────────────────────┐
+│                    Auth Service (.NET 10)                  │
+│                                                            │
+│  • JWT auth + OAuth + admin/user management               │
+│  • transactional outbox writes                             │
+│  • internal /api/outbox endpoints                          │
+│  • Swagger + API docs                                       │
+├────────────────────────────────────────────────────────────┤
+│                 Notification Service (Go Gin)              │
+│                                                            │
+│  • REST notification APIs                                  │
+│  • WebSocket real-time delivery                            │
+│  • inbox deduplication                                     │
+│  • polls auth-service outbox via HTTP                      │
+├────────────────────────────────────────────────────────────┤
+│                    Shared Data Stores                      │
+│                                                            │
+│  • PostgreSQL: auth data, notifications, outbox/inbox     │
+│  • Redis: blacklist, cache, idempotency support            │
+└────────────────────────────────────────────────────────────┘
 ```
 
----
-
-## ⚙️ CQRS Pattern
-
-```csharp
-// Command (Write operation)
-
-public class RegisterAdminCommand : IRequest<AuthResponse>
-{
-    public string Username { get; set; }
-    public string Email { get; set; }
-    public string Password { get; set; }
-    public string AdminKey { get; set; }
-}
-
-// Query (Read operation)
-
-public class GetAdminProfileQuery : IRequest<AdminProfileResponse>
-{
-    public Guid AdminId { get; set; }
-}
-```
+The active inter-service model is no longer broker-based. Events are written to the auth-service outbox in the same database transaction, then the notification-service polls via HTTP and acknowledges processed messages.
 
 ---
 
@@ -128,12 +97,11 @@ public class GetAdminProfileQuery : IRequest<AdminProfileResponse>
 ```bash
 # Required
 
-- .NET SDK 9.0
+- .NET SDK 10.0
+- Go 1.22+
 - Docker Desktop
 - PostgreSQL 16 (or Neon cloud)
 - Redis 7.0
-- RabbitMQ 3.13
-- Kafka 3.6
 ```
 
 ---
@@ -189,67 +157,67 @@ ADMIN_MASTER_KEY=SUPER_SECRET_ADMIN_KEY_2024
 
 ## ❤️ Health Checks
 
-| Method | Endpoint | Description |
-|--------|-----------|-------------|
-| GET | `/api/v1/health` | Service health |
-| GET | `/api/v1/health/ping` | Ping test |
-| GET | `/api/v1/health/db` | Database status |
-| GET | `/health/ready` | Kubernetes readiness |
+| Method | Endpoint              | Description          |
+| ------ | --------------------- | -------------------- |
+| GET    | `/api/v1/health`      | Service health       |
+| GET    | `/api/v1/health/ping` | Ping test            |
+| GET    | `/api/v1/health/db`   | Database status      |
+| GET    | `/health/ready`       | Kubernetes readiness |
 
 ---
 
 ## 🔐 Admin Authentication
 
-| Method | Endpoint | Auth | Description |
-|--------|-----------|------|-------------|
-| POST | `/api/v1/admins/register` | ❌ | Register admin |
-| POST | `/api/v1/admins/login` | ❌ | Login admin |
-| POST | `/api/v1/admins/logout` | ✅ | Logout + blacklist |
-| GET | `/api/v1/admins/profile` | ✅ | Get profile |
-| PUT | `/api/v1/admins/profile` | ✅ | Update profile |
-| POST | `/api/v1/admins/avatar` | ✅ | Upload avatar |
-| PUT | `/api/v1/admins/change-password` | ✅ | Change password |
-| POST | `/api/v1/admins/reset-password` | ❌ | Reset with admin key |
-| DELETE | `/api/v1/admins/account` | ✅ | Delete account |
-| POST | `/api/v1/admins/account/restore` | ❌ | Restore account |
-| GET | `/api/v1/admins/account/status` | ✅ | Deletion status |
+| Method | Endpoint                         | Auth | Description          |
+| ------ | -------------------------------- | ---- | -------------------- |
+| POST   | `/api/v1/admins/register`        | ❌   | Register admin       |
+| POST   | `/api/v1/admins/login`           | ❌   | Login admin          |
+| POST   | `/api/v1/admins/logout`          | ✅   | Logout + blacklist   |
+| GET    | `/api/v1/admins/profile`         | ✅   | Get profile          |
+| PUT    | `/api/v1/admins/profile`         | ✅   | Update profile       |
+| POST   | `/api/v1/admins/avatar`          | ✅   | Upload avatar        |
+| PUT    | `/api/v1/admins/change-password` | ✅   | Change password      |
+| POST   | `/api/v1/admins/reset-password`  | ❌   | Reset with admin key |
+| DELETE | `/api/v1/admins/account`         | ✅   | Delete account       |
+| POST   | `/api/v1/admins/account/restore` | ❌   | Restore account      |
+| GET    | `/api/v1/admins/account/status`  | ✅   | Deletion status      |
 
 ---
 
 ## 🌍 Social Authentication
 
-| Method | Endpoint | Auth | Description |
-|--------|-----------|------|-------------|
-| GET | `/api/v1/auth/google/login` | ❌ | Google OAuth |
-| GET | `/api/v1/auth/github/login` | ❌ | GitHub OAuth |
-| POST | `/api/v1/auth/users/complete-registration` | ❌ | Complete profile |
-| GET | `/api/v1/auth/users/profile` | ✅ | Get profile |
-| PUT | `/api/v1/auth/users/profile` | ✅ | Update display name |
-| POST | `/api/v1/auth/users/avatar` | ✅ | Upload avatar |
-| DELETE | `/api/v1/auth/users/account` | ✅ | Delete account |
-| POST | `/api/v1/auth/users/account/restore` | ❌ | Restore account |
+| Method | Endpoint                                   | Auth | Description         |
+| ------ | ------------------------------------------ | ---- | ------------------- |
+| GET    | `/api/v1/auth/google/login`                | ❌   | Google OAuth        |
+| GET    | `/api/v1/auth/github/login`                | ❌   | GitHub OAuth        |
+| POST   | `/api/v1/auth/users/complete-registration` | ❌   | Complete profile    |
+| GET    | `/api/v1/auth/users/profile`               | ✅   | Get profile         |
+| PUT    | `/api/v1/auth/users/profile`               | ✅   | Update display name |
+| POST   | `/api/v1/auth/users/avatar`                | ✅   | Upload avatar       |
+| DELETE | `/api/v1/auth/users/account`               | ✅   | Delete account      |
+| POST   | `/api/v1/auth/users/account/restore`       | ❌   | Restore account     |
 
 ---
 
 ## 👨‍💼 Admin Social User Management
 
-| Method | Endpoint | Auth | Description |
-|--------|-----------|------|-------------|
-| GET | `/api/v1/admins/admin/social-users` | ✅ | List all users |
-| GET | `/api/v1/admins/admin/social-users/{id}` | ✅ | Get user by ID |
-| POST | `/api/v1/admins/admin/social-users/{id}/block` | ✅ | Block user |
-| POST | `/api/v1/admins/admin/social-users/{id}/unblock` | ✅ | Unblock user |
-| DELETE | `/api/v1/admins/admin/social-users/{id}` | ✅ | Delete user |
+| Method | Endpoint                                         | Auth | Description    |
+| ------ | ------------------------------------------------ | ---- | -------------- |
+| GET    | `/api/v1/admins/admin/social-users`              | ✅   | List all users |
+| GET    | `/api/v1/admins/admin/social-users/{id}`         | ✅   | Get user by ID |
+| POST   | `/api/v1/admins/admin/social-users/{id}/block`   | ✅   | Block user     |
+| POST   | `/api/v1/admins/admin/social-users/{id}/unblock` | ✅   | Unblock user   |
+| DELETE | `/api/v1/admins/admin/social-users/{id}`         | ✅   | Delete user    |
 
 ---
 
 ## 📦 Outbox Management (Admin)
 
-| Method | Endpoint | Auth | Description |
-|--------|-----------|------|-------------|
-| GET | `/api/v1/admin/outbox/pending` | ✅ | Pending count |
-| POST | `/api/v1/admin/outbox/process` | ✅ | Process messages |
-| DELETE | `/api/v1/admin/outbox/cleanup` | ✅ | Clean old messages |
+| Method | Endpoint                       | Auth | Description        |
+| ------ | ------------------------------ | ---- | ------------------ |
+| GET    | `/api/v1/admin/outbox/pending` | ✅   | Pending count      |
+| POST   | `/api/v1/admin/outbox/process` | ✅   | Process messages   |
+| DELETE | `/api/v1/admin/outbox/cleanup` | ✅   | Clean old messages |
 
 ---
 
@@ -296,12 +264,12 @@ if (isBlacklisted)
 
 ## 🔑 Password Requirements
 
-| Requirement | Validation |
-|-------------|------------|
-| 📏 Minimum Length | 8 characters |
-| 🔠 Uppercase | At least 1 |
-| 🔡 Lowercase | At least 1 |
-| 🔢 Number | At least 1 |
+| Requirement          | Validation              |
+| -------------------- | ----------------------- |
+| 📏 Minimum Length    | 8 characters            |
+| 🔠 Uppercase         | At least 1              |
+| 🔡 Lowercase         | At least 1              |
+| 🔢 Number            | At least 1              |
 | ❗ Special Character | At least 1 (`!@#$%^&*`) |
 
 ---
@@ -310,11 +278,11 @@ if (isBlacklisted)
 
 ## 📋 Tables
 
-| Table | Purpose | Row Count |
-|-------|----------|------------|
-| 👤 Admins | Admin accounts | ~10 |
-| 🌍 SocialUsers | Social user accounts | ~100 |
-| 📦 OutboxMessages | Event outbox | ~1000 |
+| Table             | Purpose              | Row Count |
+| ----------------- | -------------------- | --------- |
+| 👤 Admins         | Admin accounts       | ~10       |
+| 🌍 SocialUsers    | Social user accounts | ~100      |
+| 📦 OutboxMessages | Event outbox         | ~1000     |
 
 ---
 
@@ -356,74 +324,59 @@ CREATE TABLE "SocialUsers" (
 
 ---
 
-# 📨 Message Brokers
+# � Service Integration
 
-## 🐇 RabbitMQ Events
+## 📦 Current inter-service pattern
 
-| Event | Routing Key | Consumer |
-|-------|-------------|-----------|
-| 👨‍💼 Admin logged in | `admin.loggedin` | Future services |
-| ✏️ User modified | `user.modified` | Blog/AI/Core services |
+The application currently uses a transactional outbox + HTTP polling model rather than direct broker delivery.
 
----
-
-## 📡 Kafka Events
-
-| Event | Topic | Severity |
-|-------|-------|-----------|
-| 🔐 Admin logged in | `security-audit-log` | Low |
-| 🚪 Admin logged out | `security-audit-log` | Low |
-| ❌ Failed login attempt | `security-audit-log` | Medium |
-| 🔑 Password reset | `security-audit-log` | High |
-| 🗑️ Account deleted | `security-audit-log` | High |
-| 🚫 User blocked | `security-audit-log` | Medium |
-
----
-
-## 📦 Outbox Pattern Implementation
-
-```csharp
-// Add to Outbox (same transaction as business logic)
-
-await OutboxHelper.AddToOutboxAsync(
-    _outboxRepository,
-    _unitOfWork,
-    "admin.loggedin",
-    "admin.loggedin",
-    "kafka",
-    new { adminId, username, email, timestamp }
-);
-
-// Manual processing (admin endpoint)
-
-await _outboxProcessor.ProcessPendingMessagesAsync(10);
+```text
+Auth Service
+  └─ writes event to OutboxMessages in same DB transaction
+       ↓
+Notification Service polls GET /api/outbox/pending
+       ↓
+stores event in inbox_messages with dedupe/idempotency
+       ↓
+processes notification and acknowledges via POST /api/outbox/ack
 ```
+
+### Required headers
+
+```http
+X-Api-Key: <INTER_SERVICE_API_KEY>
+Authorization: Bearer <JWT>
+```
+
+This is the service-to-service contract used by the active implementation.
 
 ---
 
 # 🧪 Testing
 
-## ✅ Unit Tests
+## ✅ Validation commands
 
 ```bash
-# Run all unit tests
-dotnet test AuthService.Tests/AuthService.Tests.csproj
+# Auth service
+cd services/auth-service
+dotnet build AuthService.sln --nologo
 
-# Run specific test category
-dotnet test --filter "FullyQualifiedName~AdminTests"
+# Notification service
+cd ../notification-service
+go test ./...
 ```
 
 ---
 
 ## 📊 Test Coverage
 
-| Layer | Coverage | Tests |
-|-------|-----------|-------|
-| 🧠 Domain | 90% | 45 tests |
-| ⚙️ Application | 85% | 67 tests |
-| 🏗️ Infrastructure | 75% | 32 tests |
-| 🌐 API | 80% | 28 tests |
-| 🎯 Total | 82% | 172 tests |
+| Layer             | Coverage | Tests     |
+| ----------------- | -------- | --------- |
+| 🧠 Domain         | 90%      | 45 tests  |
+| ⚙️ Application    | 85%      | 67 tests  |
+| 🏗️ Infrastructure | 75%      | 32 tests  |
+| 🌐 API            | 80%      | 28 tests  |
+| 🎯 Total          | 82%      | 172 tests |
 
 ---
 
@@ -524,13 +477,13 @@ npx @openapitools/openapi-generator-cli generate \
 
 ## ⚠️ Common Issues
 
-| Issue | Solution |
-|-------|-----------|
+| Issue                        | Solution                         |
+| ---------------------------- | -------------------------------- |
 | ❌ Database connection fails | Check Neon/PostgreSQL is running |
-| 🔐 JWT token invalid | Verify `JWT_SECRET` in `.env` |
-| ⚡ Redis connection refused | Run `docker-compose up -d redis` |
-| 📨 RabbitMQ not working | Check port `5672` is open |
-| 🗄️ Migration errors | Run `dotnet ef database update` |
+| 🔐 JWT token invalid         | Verify `JWT_SECRET` in `.env`    |
+| ⚡ Redis connection refused  | Run `docker-compose up -d redis` |
+| 📨 RabbitMQ not working      | Check port `5672` is open        |
+| 🗄️ Migration errors          | Run `dotnet ef database update`  |
 
 ---
 
@@ -553,11 +506,11 @@ docker-compose logs postgres
 
 ## ⚡ Caching Strategy
 
-| Cache | TTL | Purpose |
-|-------|-----|----------|
-| 🔐 JWT blacklist | Token expiry | Revoked tokens |
-| 👤 User profile | 5 min | Reduce DB calls |
-| 🛡️ Rate limiting | 1 min | API protection |
+| Cache            | TTL          | Purpose         |
+| ---------------- | ------------ | --------------- |
+| 🔐 JWT blacklist | Token expiry | Revoked tokens  |
+| 👤 User profile  | 5 min        | Reduce DB calls |
+| 🛡️ Rate limiting | 1 min        | API protection  |
 
 ---
 

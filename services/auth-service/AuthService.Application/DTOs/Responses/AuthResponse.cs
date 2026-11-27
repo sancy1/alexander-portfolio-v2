@@ -12,6 +12,7 @@ public class AuthResponse
     public Guid? UserId { get; set; }
     public string? Message { get; set; }
     public bool RequiresProfileCompletion { get; set; }
+    public string? RegistrationToken { get; set; }
 
     public static AuthResponse CreateSuccess(string token, Guid userId)
     {
@@ -34,13 +35,14 @@ public class AuthResponse
         };
     }
 
-    public static AuthResponse CreateProfileIncomplete(Guid userId)
+    public static AuthResponse CreateProfileIncomplete(Guid userId, string registrationToken)
     {
         return new AuthResponse
         {
             Success = true,
             UserId = userId,
             RequiresProfileCompletion = true,
+            RegistrationToken = registrationToken,
             Message = "Please complete your profile"
         };
     }

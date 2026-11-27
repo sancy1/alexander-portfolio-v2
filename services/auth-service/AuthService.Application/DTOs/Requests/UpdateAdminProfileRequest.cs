@@ -1,3 +1,6 @@
+
+// File: services/auth-service/AuthService.Application/DTOs/Requests/UpdateAdminProfileRequest.cs 
+
 namespace AuthService.Application.DTOs.Requests;
 
 public class UpdateAdminProfileRequest

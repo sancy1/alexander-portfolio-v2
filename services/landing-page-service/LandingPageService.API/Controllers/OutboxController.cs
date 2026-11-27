@@ -1,0 +1,223 @@
+// filepath: LandingPageService.API/Controllers/OutboxController.cs
+// layer:    API / Controllers
+// purpose:  Inter-service endpoints for consumers to poll and acknowledge outbox messages
+
+using LandingPageService.API.DTOs;
+using LandingPageService.Domain.Entities;
+using LandingPageService.Infrastructure.Persistence;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+
+namespace LandingPageService.API.Controllers;
+
+/// <summary>
+/// The polling surface consumed by notification-service and future consumers. Both
+/// endpoints are protected by X-Api-Key. Responses are plain JSON objects, not the
+/// ApiPilot envelope, matching the wire contract every producer in the ecosystem uses.
+/// </summary>
+/// <remarks>
+/// The pending response contains exactly five fields per message. Adding a field breaks
+/// the Go consumer. The ack endpoint targets rows by event id, not by row primary key.
+/// No fallback API key is configured: if InterService:ApiKey is missing from
+/// configuration, every request is rejected with 401. A default key would be a defect.
+/// </remarks>
+[ApiController]
+[Route("api/v1/outbox")]
+[Produces("application/json")]
+public sealed class OutboxController : ControllerBase
+{
+    private readonly AppDbContext _dbContext;
+    private readonly IConfiguration _configuration;
+    private readonly ILogger<OutboxController> _logger;
+
+    /// <summary>Creates the controller.</summary>
+    /// <param name="dbContext">The scoped database context.</param>
+    /// <param name="configuration">The application configuration.</param>
+    /// <param name="logger">The logger.</param>
+    public OutboxController(
+        AppDbContext dbContext,
+        IConfiguration configuration,
+        ILogger<OutboxController> logger)
+    {
+        _dbContext = dbContext;
+        _configuration = configuration;
+        _logger = logger;
+    }
+
+    private bool ValidateApiKey()
+    {
+        if (!Request.Headers.TryGetValue("X-Api-Key", out var extractedApiKey))
+        {
+            return false;
+        }
+
+        var expected = Environment.GetEnvironmentVariable("INTER_SERVICE_API_KEY")
+            ?? _configuration["InterService:ApiKey"];
+        if (string.IsNullOrWhiteSpace(expected))
+        {
+            _logger.LogError("InterService:ApiKey is not configured. All outbox requests will be rejected.");
+            return false;
+        }
+
+        return FixedTimeEquals(extractedApiKey.ToString(), expected);
+    }
+
+    private static bool FixedTimeEquals(string a, string b)
+    {
+        if (a.Length != b.Length) return false;
+        var diff = 0;
+        for (var i = 0; i < a.Length; i++)
+        {
+            diff |= a[i] ^ b[i];
+        }
+        return diff == 0;
+    }
+
+    /// <summary>
+    /// GET /api/v1/outbox/pending?consumer=X&amp;limit=N - returns unprocessed outbox rows for a specific consumer.
+    /// </summary>
+    [HttpGet("pending")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    public async Task<IActionResult> GetPending(
+        [FromQuery] string consumer = "default",
+        [FromQuery] int limit = 20,
+        CancellationToken ct = default)
+    {
+        if (!ValidateApiKey())
+        {
+            _logger.LogWarning("Unauthorized outbox poll attempt from {RemoteIpAddress}", HttpContext.Connection.RemoteIpAddress);
+            return Unauthorized(new { error = "Invalid or missing API key" });
+        }
+
+        // Cap limit to prevent data dump / DoS
+        limit = Math.Clamp(limit, 1, 100);
+
+        // Get messages that haven't been processed by this consumer
+        var messages = await _dbContext.OutboxMessages
+            .AsNoTracking()
+            .Where(m => !m.IsProcessed)
+            .Where(m => !_dbContext.OutboxMessageConsumers
+                .Any(c => c.OutboxMessageId == m.Id && c.ConsumerId == consumer && c.ProcessedAt != null))
+            .OrderBy(m => m.CreatedAt)
+            .Take(limit)
+            .Select(m => new OutboxMessageDto
+            {
+                Id = m.EventId,
+                EventType = m.EventType,
+                RoutingKey = m.RoutingKey,
+                Payload = m.Payload,
+                CreatedAt = m.CreatedAt
+            })
+            .ToListAsync(ct);
+
+        return Ok(new { messages = messages, count = messages.Count });
+    }
+
+    /// <summary>
+    /// POST /api/v1/outbox/ack - marks the given event ids as processed for a specific consumer.
+    /// </summary>
+    [HttpPost("ack")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    public async Task<IActionResult> Acknowledge([FromBody] AcknowledgeRequest request, CancellationToken ct = default)
+    {
+        if (!ValidateApiKey())
+        {
+            _logger.LogWarning("Unauthorized outbox ack attempt from {RemoteIpAddress}", HttpContext.Connection.RemoteIpAddress);
+            return Unauthorized(new { error = "Invalid or missing API key" });
+        }
+
+        if (request.MessageIds is null || request.MessageIds.Count == 0)
+        {
+            return BadRequest(new { error = "MessageIds cannot be empty" });
+        }
+
+        if (string.IsNullOrWhiteSpace(request.Consumer))
+        {
+            return BadRequest(new { error = "Consumer cannot be empty" });
+        }
+
+        var now = DateTime.UtcNow;
+        var acknowledgedCount = 0;
+
+        foreach (var eventId in request.MessageIds)
+        {
+            // Find the outbox message by event ID
+            var message = await _dbContext.OutboxMessages
+                .FirstOrDefaultAsync(m => m.EventId == eventId, ct);
+
+            if (message == null)
+            {
+                continue; // Skip non-existent messages
+            }
+
+            // Check if consumer tracking already exists
+            var existingConsumer = await _dbContext.OutboxMessageConsumers
+                .FirstOrDefaultAsync(c => c.OutboxMessageId == message.Id && c.ConsumerId == request.Consumer, ct);
+
+            if (existingConsumer != null)
+            {
+                // Update existing consumer record
+                existingConsumer.ProcessedAt = now;
+            }
+            else
+            {
+                // Create new consumer tracking record
+                var consumerRecord = new OutboxMessageConsumer
+                {
+                    Id = Guid.NewGuid(),
+                    OutboxMessageId = message.Id,
+                    ConsumerId = request.Consumer,
+                    ProcessedAt = now,
+                    CreatedAt = now
+                };
+                _dbContext.OutboxMessageConsumers.Add(consumerRecord);
+            }
+
+            acknowledgedCount++;
+        }
+
+        await _dbContext.SaveChangesAsync(ct);
+
+        _logger.LogInformation("Acknowledged {Count} outbox messages for consumer {Consumer}", acknowledgedCount, request.Consumer);
+
+        return Ok(new { acknowledged = acknowledgedCount });
+    }
+
+    /// <summary>
+    /// GET /api/v1/outbox/status?consumer=X - returns processing status for a specific consumer.
+    /// </summary>
+    [HttpGet("status")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    public async Task<IActionResult> GetConsumerStatus(
+        [FromQuery] string consumer = "default",
+        CancellationToken ct = default)
+    {
+        if (!ValidateApiKey())
+        {
+            _logger.LogWarning("Unauthorized outbox status attempt from {RemoteIpAddress}", HttpContext.Connection.RemoteIpAddress);
+            return Unauthorized(new { error = "Invalid or missing API key" });
+        }
+
+        var totalMessages = await _dbContext.OutboxMessages.CountAsync(ct);
+        var processedByConsumer = await _dbContext.OutboxMessageConsumers
+            .CountAsync(c => c.ConsumerId == consumer && c.ProcessedAt != null, ct);
+        var pendingForConsumer = totalMessages - processedByConsumer;
+
+        return Ok(new
+        {
+            consumer = consumer,
+            totalMessages = totalMessages,
+            processed = processedByConsumer,
+            pending = pendingForConsumer,
+            lastProcessedAt = await _dbContext.OutboxMessageConsumers
+                .Where(c => c.ConsumerId == consumer && c.ProcessedAt != null)
+                .OrderByDescending(c => c.ProcessedAt)
+                .Select(c => c.ProcessedAt)
+                .FirstOrDefaultAsync(ct)
+        });
+    }
+}

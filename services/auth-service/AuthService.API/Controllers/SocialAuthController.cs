@@ -8,34 +8,107 @@ using AuthService.Application.Features.Social.Commands;
 using AuthService.Domain.Enums;
 using Microsoft.AspNetCore.Authorization;
 using System.Security.Claims;
+using System.Security.Cryptography;
+using System.Text.Json.Serialization;
 using AuthService.Application.DTOs.Requests;
 using AuthService.Application.Interfaces.Persistence;
+using AuthService.Application.Interfaces.Security;
 using AuthService.Application.Interfaces.Services;
+using AuthService.Application.Common;
+using Microsoft.Extensions.Options;
 
 namespace AuthService.API.Controllers;
 
 [ApiController]
 [Route("api/v1/auth")]
-
 public class SocialAuthController : ControllerBase
 {
     private readonly IMediator _mediator;
     private readonly IHttpClientFactory _httpClientFactory;
     private readonly ISocialUserRepository _socialUserRepository;
     private readonly IUnitOfWork _unitOfWork;
+    private readonly IWebHostEnvironment _environment;
+    private readonly IAdminKeyValidator _adminKeyValidator;
+    private readonly ITokenBlacklistService _tokenBlacklistService;
+    private readonly JwtSettings _jwtSettings;
+
+    private const string AuthCookieName = "access_token";
+    private const string OAuthStateCookieName = "oauth_state";
 
     public SocialAuthController(
-    IMediator mediator, 
-    IHttpClientFactory httpClientFactory,
-    ISocialUserRepository socialUserRepository,
-    IUnitOfWork unitOfWork)
+        IMediator mediator,
+        IHttpClientFactory httpClientFactory,
+        ISocialUserRepository socialUserRepository,
+        IUnitOfWork unitOfWork,
+        IWebHostEnvironment environment,
+        IAdminKeyValidator adminKeyValidator,
+        ITokenBlacklistService tokenBlacklistService,
+        IOptions<JwtSettings> jwtSettings)
     {
         _mediator = mediator;
         _httpClientFactory = httpClientFactory;
         _socialUserRepository = socialUserRepository;
         _unitOfWork = unitOfWork;
+        _environment = environment;
+        _adminKeyValidator = adminKeyValidator;
+        _tokenBlacklistService = tokenBlacklistService;
+        _jwtSettings = jwtSettings.Value;
     }
 
+    /// <summary>
+    /// Sets the JWT token as an HttpOnly cookie for browser clients.
+    /// </summary>
+    private void SetAuthCookie(string token)
+    {
+        Response.Cookies.Append(AuthCookieName, token, new CookieOptions
+        {
+            HttpOnly = true,
+            Secure = !_environment.IsDevelopment(),
+            SameSite = _environment.IsDevelopment() ? SameSiteMode.Lax : SameSiteMode.Strict,
+            Expires = DateTimeOffset.UtcNow.AddMinutes(_jwtSettings.ExpiryMinutes),
+            Path = "/",
+            IsEssential = true
+        });
+    }
+
+    /// <summary>
+    /// Generates and attaches a secure anti-forgery OAuth state cookie.
+    /// </summary>
+    private string GenerateAndSetOAuthState()
+    {
+        var stateBytes = new byte[32];
+        using var rng = RandomNumberGenerator.Create();
+        rng.GetBytes(stateBytes);
+        var state = Convert.ToBase64String(stateBytes);
+
+        Response.Cookies.Append(OAuthStateCookieName, state, new CookieOptions
+        {
+            HttpOnly = true,
+            Secure = !_environment.IsDevelopment(),
+            SameSite = SameSiteMode.Lax,
+            Expires = DateTimeOffset.UtcNow.AddMinutes(15),
+            Path = "/",
+            IsEssential = true
+        });
+
+        return state;
+    }
+
+    /// <summary>
+    /// Validates the OAuth callback state against the state cookie.
+    /// </summary>
+    private bool ValidateOAuthState(string? state)
+    {
+        if (string.IsNullOrEmpty(state)) return false;
+
+        if (!Request.Cookies.TryGetValue(OAuthStateCookieName, out var savedState) || string.IsNullOrEmpty(savedState))
+        {
+            return false;
+        }
+
+        Response.Cookies.Delete(OAuthStateCookieName);
+        return string.Equals(state, savedState, StringComparison.Ordinal);
+    }
 
     /// <summary>
     /// Initiate Google OAuth login
@@ -43,37 +116,41 @@ public class SocialAuthController : ControllerBase
     [HttpGet("google/login")]
     public IActionResult GoogleLogin()
     {
-        // Read callback URL from environment variable (set to gateway URL)
         var redirectUrl = Environment.GetEnvironmentVariable("GOOGLE_CALLBACK_URL");
-        
+
         if (string.IsNullOrEmpty(redirectUrl))
         {
-            // Fallback for local development - guarantees correct URL regardless of routing
             redirectUrl = $"{Request.Scheme}://{Request.Host}/api/v1/auth/google/callback";
         }
-        
+
         var clientId = Environment.GetEnvironmentVariable("GOOGLE_CLIENT_ID");
+        var state = GenerateAndSetOAuthState();
+
         var authUrl = $"https://accounts.google.com/o/oauth2/v2/auth?" +
                     $"client_id={clientId}&" +
                     $"redirect_uri={Uri.EscapeDataString(redirectUrl)}&" +
-                    "response_type=code&" +
-                    "scope=email profile&" +
-                    "access_type=offline";
-        
+                    $"response_type=code&" +
+                    $"scope=email%20profile&" +
+                    $"state={Uri.EscapeDataString(state)}&" +
+                    $"access_type=offline";
+
         return Redirect(authUrl);
     }
-
-
 
     /// <summary>
     /// Google OAuth callback
     /// </summary>
     [HttpGet("google/callback")]
-    public async Task<IActionResult> GoogleCallback(string code, string? error = null, string? error_description = null)
+    public async Task<IActionResult> GoogleCallback(string code, string? state = null, string? error = null, string? error_description = null)
     {
         if (!string.IsNullOrEmpty(error))
         {
             return BadRequest(new { message = $"Google error: {error}", description = error_description });
+        }
+
+        if (!ValidateOAuthState(state))
+        {
+            return BadRequest(new { message = "Invalid OAuth state parameter. Potential CSRF request." });
         }
 
         if (string.IsNullOrEmpty(code))
@@ -83,13 +160,11 @@ public class SocialAuthController : ControllerBase
 
         var clientId = Environment.GetEnvironmentVariable("GOOGLE_CLIENT_ID");
         var clientSecret = Environment.GetEnvironmentVariable("GOOGLE_CLIENT_SECRET");
-        
-        // Read callback URL from environment variable for consistency
+
         var redirectUrl = Environment.GetEnvironmentVariable("GOOGLE_CALLBACK_URL");
-        
+
         if (string.IsNullOrEmpty(redirectUrl))
         {
-            // Fallback for local development
             redirectUrl = $"{Request.Scheme}://{Request.Host}/api/v1/auth/google/callback";
         }
 
@@ -112,17 +187,16 @@ public class SocialAuthController : ControllerBase
             return BadRequest(new { message = "Failed to get access token", details = tokenResponseBody });
         }
 
-        // Parse the response
         var tokenJson = System.Text.Json.JsonSerializer.Deserialize<GoogleTokenResponse>(tokenResponseBody);
 
-        if (tokenJson == null || string.IsNullOrEmpty(tokenJson.access_token))
+        if (tokenJson == null || string.IsNullOrEmpty(tokenJson.AccessToken))
         {
             return BadRequest(new { message = "Failed to parse access token", response = tokenResponseBody });
         }
 
         // Get user info
         var userClient = _httpClientFactory.CreateClient();
-        userClient.DefaultRequestHeaders.Add("Authorization", $"Bearer {tokenJson.access_token}");
+        userClient.DefaultRequestHeaders.Add("Authorization", $"Bearer {tokenJson.AccessToken}");
         var userResponse = await userClient.GetAsync("https://www.googleapis.com/oauth2/v2/userinfo");
         var googleUser = await userResponse.Content.ReadFromJsonAsync<GoogleUserInfo>();
 
@@ -131,11 +205,14 @@ public class SocialAuthController : ControllerBase
             return BadRequest(new { message = "Failed to get user info" });
         }
 
-        // 👇 1. EXTRACT TRACKING TELEMETRY (Safely handles empty headers behind your WAF proxy)
+        if (!googleUser.EmailVerified)
+        {
+            return BadRequest(new { message = "Google account email is not verified" });
+        }
+
         var clientIp = HttpContext.Connection.RemoteIpAddress?.ToString() ?? "127.0.0.1";
         var userAgent = Request.Headers["User-Agent"].ToString() ?? "Unknown";
 
-        // 👇 2. EXECUTE UPDATED COMMAND (Includes security context fields)
         var result = await _mediator.Send(new HandleOAuthLoginCommand(
             googleUser.Id,
             SocialProvider.Google,
@@ -158,9 +235,13 @@ public class SocialAuthController : ControllerBase
             });
         }
 
+        if (!string.IsNullOrEmpty(result.Token))
+        {
+            SetAuthCookie(result.Token);
+        }
+
         return Ok(new
         {
-            token = result.Token,
             userId = result.UserId,
             email = googleUser.Email,
             displayName = googleUser.Name,
@@ -168,147 +249,199 @@ public class SocialAuthController : ControllerBase
         });
     }
 
-
-
-
     /// <summary>
     /// Initiate GitHub OAuth login
     /// </summary>
     [HttpGet("github/login")]
     public IActionResult GitHubLogin()
     {
-        // Read callback URL from environment variable (set to gateway URL)
         var redirectUrl = Environment.GetEnvironmentVariable("GITHUB_CALLBACK_URL");
-        
+
         if (string.IsNullOrEmpty(redirectUrl))
         {
-            // Fallback for local development
             redirectUrl = $"{Request.Scheme}://{Request.Host}/api/v1/auth/github/callback";
         }
-        
+
         var clientId = Environment.GetEnvironmentVariable("GITHUB_CLIENT_ID");
+        var state = GenerateAndSetOAuthState();
+
         var authUrl = $"https://github.com/login/oauth/authorize?" +
                     $"client_id={clientId}&" +
                     $"redirect_uri={Uri.EscapeDataString(redirectUrl)}&" +
-                    "scope=user:email";
-        
+                    $"state={Uri.EscapeDataString(state)}&" +
+                    $"scope=user:email";
+
         return Redirect(authUrl);
     }
 
-
-
-       /// <summary>
-        /// GitHub OAuth callback
-        /// </summary>
-        [HttpGet("github/callback")]
-        public async Task<IActionResult> GitHubCallback(string code)
+    /// <summary>
+    /// GitHub OAuth callback
+    /// </summary>
+    [HttpGet("github/callback")]
+    public async Task<IActionResult> GitHubCallback(string code, string? state = null)
+    {
+        if (!ValidateOAuthState(state))
         {
-            if (string.IsNullOrEmpty(code))
-            {
-                return BadRequest(new { message = "Authorization code is missing" });
-            }
+            return BadRequest(new { message = "Invalid OAuth state parameter. Potential CSRF request." });
+        }
 
-            var clientId = Environment.GetEnvironmentVariable("GITHUB_CLIENT_ID");
-            var clientSecret = Environment.GetEnvironmentVariable("GITHUB_CLIENT_SECRET");
-            
-            // Read callback URL from environment variable
-            var redirectUrl = Environment.GetEnvironmentVariable("GITHUB_CALLBACK_URL");
-            
-            if (string.IsNullOrEmpty(redirectUrl))
-            {
-                // Fallback for local development
-                redirectUrl = $"{Request.Scheme}://{Request.Host}/api/v1/auth/github/callback";
-            }
+        if (string.IsNullOrEmpty(code))
+        {
+            return BadRequest(new { message = "Authorization code is missing" });
+        }
 
-            // Exchange code for access token
-            var tokenClient = _httpClientFactory.CreateClient();
-            var tokenRequest = new FormUrlEncodedContent(new[]
+        var clientId = Environment.GetEnvironmentVariable("GITHUB_CLIENT_ID");
+        var clientSecret = Environment.GetEnvironmentVariable("GITHUB_CLIENT_SECRET");
+
+        var redirectUrl = Environment.GetEnvironmentVariable("GITHUB_CALLBACK_URL");
+
+        if (string.IsNullOrEmpty(redirectUrl))
+        {
+            redirectUrl = $"{Request.Scheme}://{Request.Host}/api/v1/auth/github/callback";
+        }
+
+        // Exchange code for access token via JSON payload request
+        var tokenClient = _httpClientFactory.CreateClient();
+        var tokenRequest = new HttpRequestMessage(HttpMethod.Post, "https://github.com/login/oauth/access_token")
+        {
+            Content = new FormUrlEncodedContent(new[]
             {
                 new KeyValuePair<string, string>("code", code),
                 new KeyValuePair<string, string>("client_id", clientId ?? string.Empty),
                 new KeyValuePair<string, string>("client_secret", clientSecret ?? string.Empty),
                 new KeyValuePair<string, string>("redirect_uri", redirectUrl)
-            });
+            })
+        };
+        tokenRequest.Headers.Add("Accept", "application/json");
 
-            var tokenResponse = await tokenClient.PostAsync("https://github.com/login/oauth/access_token", tokenRequest);
-            var tokenText = await tokenResponse.Content.ReadAsStringAsync();
-            
-            // Parse the response
-            var accessToken = ExtractAccessToken(tokenText);
+        var tokenResponse = await tokenClient.SendAsync(tokenRequest);
+        if (!tokenResponse.IsSuccessStatusCode)
+        {
+            return BadRequest(new { message = "Failed to exchange authorization code with GitHub" });
+        }
 
-            if (string.IsNullOrEmpty(accessToken))
-            {
-                return BadRequest(new { message = "Failed to get access token" });
-            }
+        var tokenJson = await tokenResponse.Content.ReadFromJsonAsync<GitHubTokenResponse>();
+        if (tokenJson == null || string.IsNullOrEmpty(tokenJson.AccessToken))
+        {
+            return BadRequest(new { message = "Failed to parse access token from GitHub response" });
+        }
 
-            // Get user info
-            var userClient = _httpClientFactory.CreateClient();
-            userClient.DefaultRequestHeaders.Add("User-Agent", "AuthService");
-            userClient.DefaultRequestHeaders.Add("Authorization", $"Bearer {accessToken}");
-            var userResponse = await userClient.GetAsync("https://api.github.com/user");
-            var githubUser = await userResponse.Content.ReadFromJsonAsync<GitHubUserInfo>();
+        // Get user info
+        var userClient = _httpClientFactory.CreateClient();
+        userClient.DefaultRequestHeaders.Add("User-Agent", "AuthService");
+        userClient.DefaultRequestHeaders.Add("Authorization", $"Bearer {tokenJson.AccessToken}");
+        
+        var userResponse = await userClient.GetAsync("https://api.github.com/user");
+        var githubUser = await userResponse.Content.ReadFromJsonAsync<GitHubUserInfo>();
 
-            if (githubUser == null)
-            {
-                return BadRequest(new { message = "Failed to get user info" });
-            }
+        if (githubUser == null)
+        {
+            return BadRequest(new { message = "Failed to get user info" });
+        }
 
-            // Get email (GitHub may not return email in primary request)
-            var emailResponse = await userClient.GetAsync("https://api.github.com/user/emails");
-            var emails = await emailResponse.Content.ReadFromJsonAsync<List<GitHubEmail>>();
-            var primaryEmail = emails?.FirstOrDefault(e => e.Primary)?.Email ?? githubUser.Email;
+        // Fetch user email details if not present on profile
+        var emailResponse = await userClient.GetAsync("https://api.github.com/user/emails");
+        var emails = await emailResponse.Content.ReadFromJsonAsync<List<GitHubEmail>>();
+        var primaryEmail = emails?.FirstOrDefault(e => e.Primary && e.Verified)?.Email
+            ?? emails?.FirstOrDefault(e => e.Verified)?.Email;
 
-            // 👇 1. EXTRACT TRACKING TELEMETRY (Safely handles empty headers behind your WAF proxy)
-            var clientIp = HttpContext.Connection.RemoteIpAddress?.ToString() ?? "127.0.0.1";
-            var userAgent = Request.Headers["User-Agent"].ToString() ?? "Unknown";
+        if (string.IsNullOrEmpty(primaryEmail))
+        {
+            return BadRequest(new { message = "GitHub account has no verified email address" });
+        }
 
-            // 👇 2. EXECUTE UPDATED COMMAND (Includes security context fields)
-            var result = await _mediator.Send(new HandleOAuthLoginCommand(
-                githubUser.Id.ToString(),
-                SocialProvider.GitHub,
-                primaryEmail ?? githubUser.Login,
-                githubUser.Name ?? githubUser.Login,
-                clientIp,
-                userAgent,
-                githubUser.AvatarUrl
-            ));
+        var clientIp = HttpContext.Connection.RemoteIpAddress?.ToString() ?? "127.0.0.1";
+        var userAgent = Request.Headers["User-Agent"].ToString() ?? "Unknown";
 
-            if (result.RequiresProfileCompletion)
-            {
-                return Ok(new
-                {
-                    requiresProfileCompletion = true,
-                    userId = result.UserId,
-                    email = primaryEmail ?? githubUser.Login,
-                    name = githubUser.Name ?? githubUser.Login,
-                    provider = "github"
-                });
-            }
+        var result = await _mediator.Send(new HandleOAuthLoginCommand(
+            githubUser.Id.ToString(),
+            SocialProvider.GitHub,
+            primaryEmail,
+            githubUser.Name ?? githubUser.Login,
+            clientIp,
+            userAgent,
+            githubUser.AvatarUrl
+        ));
 
+        if (result.RequiresProfileCompletion)
+        {
             return Ok(new
             {
-                token = result.Token,
+                requiresProfileCompletion = true,
                 userId = result.UserId,
-                email = primaryEmail ?? githubUser.Login,
-                displayName = githubUser.Name ?? githubUser.Login,
-                message = "Login successful"
+                email = primaryEmail,
+                name = githubUser.Name ?? githubUser.Login,
+                provider = "github"
             });
         }
 
+        if (!string.IsNullOrEmpty(result.Token))
+        {
+            SetAuthCookie(result.Token);
+        }
 
+        return Ok(new
+        {
+            userId = result.UserId,
+            email = primaryEmail,
+            displayName = githubUser.Name ?? githubUser.Login,
+            message = "Login successful"
+        });
+    }
+
+    /// <summary>
+    /// Log out social user by clearing the HttpOnly auth cookie
+    /// </summary>
+    [HttpPost("logout")]
+    public async Task<IActionResult> Logout()
+    {
+        // Blacklist the current token (cookie first, then Bearer header) so it cannot be reused.
+        var token = Request.Cookies[AuthCookieName];
+        if (string.IsNullOrEmpty(token))
+        {
+            var authHeader = Request.Headers["Authorization"].ToString();
+            if (authHeader.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
+            {
+                token = authHeader.Substring("Bearer ".Length).Trim();
+            }
+        }
+
+        if (!string.IsNullOrEmpty(token))
+        {
+            await _tokenBlacklistService.BlacklistTokenAsync(token);
+        }
+
+        Response.Cookies.Delete(AuthCookieName, new CookieOptions
+        {
+            HttpOnly = true,
+            Secure = !_environment.IsDevelopment(),
+            SameSite = _environment.IsDevelopment() ? SameSiteMode.Lax : SameSiteMode.Strict,
+            Path = "/",
+            IsEssential = true
+        });
+
+        return Ok(new { message = "Logged out successfully" });
+    }
 
     /// <summary>
     /// Complete user profile after OAuth login (first time only)
     /// </summary>
     [HttpPost("users/complete-registration")]
-    public async Task<IActionResult> CompleteRegistration([FromBody] CompleteProfileRequest request, [FromQuery] Guid userId)
+    public async Task<IActionResult> CompleteRegistration([FromBody] CompleteProfileRequest request)
     {
         if (string.IsNullOrEmpty(request.DisplayName))
         {
             return BadRequest(new { message = "Display name is required" });
         }
 
-        var command = new CompleteUserProfileCommand(userId, request.DisplayName, request.AvatarUrl);
+        if (string.IsNullOrWhiteSpace(request.RegistrationToken))
+        {
+            return BadRequest(new { message = "Registration token is required" });
+        }
+
+        // The userId is derived from the validated registration token inside the handler.
+        // We pass Guid.Empty here; the handler validates the token and uses its bound userId.
+        var command = new CompleteUserProfileCommand(Guid.Empty, request.DisplayName, request.AvatarUrl, request.RegistrationToken);
         var result = await _mediator.Send(command);
 
         if (!result.Success)
@@ -316,17 +449,18 @@ public class SocialAuthController : ControllerBase
             return BadRequest(new { message = result.Message });
         }
 
+        if (!string.IsNullOrEmpty(result.Token))
+        {
+            SetAuthCookie(result.Token);
+        }
+
         return Ok(new
         {
-            token = result.Token,
             userId = result.UserId,
             displayName = request.DisplayName,
             message = "Profile completed successfully"
         });
     }
-
-    
-
 
     /// <summary>
     /// Get social user profile (requires authentication)
@@ -336,7 +470,7 @@ public class SocialAuthController : ControllerBase
     public async Task<IActionResult> GetProfile()
     {
         var userIdClaim = User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
-        
+
         if (string.IsNullOrEmpty(userIdClaim))
         {
             return Unauthorized(new { message = "Invalid token" });
@@ -361,9 +495,6 @@ public class SocialAuthController : ControllerBase
             createdAt = user.CreatedAt,
             lastLoginAt = user.LastLoginAt,
 
-            // ============================================================================
-            // UPDATED: Added these new fields to the existing GetProfile return payload
-            // ============================================================================
             fullName = user.FullName,
             jobTitle = user.JobTitle,
             headline = user.Headline,
@@ -372,19 +503,18 @@ public class SocialAuthController : ControllerBase
             phone = user.Phone,
             location = user.Location,
             website = user.Website,
-            socialLinks = string.IsNullOrEmpty(user.SocialLinks) 
-                ? null 
+            socialLinks = string.IsNullOrEmpty(user.SocialLinks)
+                ? null
                 : System.Text.Json.JsonSerializer.Deserialize<object>(user.SocialLinks)
         });
     }
-
 
     /// <summary>
     /// Update social user profile (display name only)
     /// </summary>
     [HttpPut("users/profile")]
     [Authorize]
-    [ApiExplorerSettings(IgnoreApi = true)]  // Hide from Swagger to avoid error
+    [ApiExplorerSettings(IgnoreApi = true)]
     public async Task<IActionResult> UpdateProfile([FromBody] UpdateSocialProfileRequest request)
     {
         if (string.IsNullOrEmpty(request.DisplayName))
@@ -393,7 +523,7 @@ public class SocialAuthController : ControllerBase
         }
 
         var userIdClaim = User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
-        
+
         if (string.IsNullOrEmpty(userIdClaim))
         {
             return Unauthorized(new { message = "Invalid token" });
@@ -407,9 +537,8 @@ public class SocialAuthController : ControllerBase
             return NotFound(new { message = "User not found" });
         }
 
-        // Update display name only
         user.UpdateProfile(request.DisplayName, user.AvatarUrl);
-        
+
         _socialUserRepository.Update(user);
         await _unitOfWork.SaveChangesAsync();
 
@@ -421,84 +550,50 @@ public class SocialAuthController : ControllerBase
         });
     }
 
+    /// <summary>
+    /// Update social user public portfolio profile (bio, headline, links, etc.)
+    /// </summary>
+    [HttpPut("users/public-profile")]
+    [Authorize]
+    public async Task<IActionResult> UpdatePublicProfile([FromBody] UpdatePublicProfileRequest request)
+    {
+        var userIdClaim = User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
 
-
-        /// <summary>
-        /// Update social user public portfolio profile (bio, headline, links, etc.)
-        /// </summary>
-        [HttpPut("users/public-profile")]
-        [Authorize]
-        public async Task<IActionResult> UpdatePublicProfile([FromBody] UpdatePublicProfileRequest request)
+        if (string.IsNullOrEmpty(userIdClaim))
         {
-            var userIdClaim = User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
-            
-            if (string.IsNullOrEmpty(userIdClaim))
-            {
-                return Unauthorized(new { message = "Invalid token" });
-            }
+            return Unauthorized(new { message = "Invalid token" });
+        }
 
-            var userId = Guid.Parse(userIdClaim);
-            
-            // 🧠 Discipline Applied: Wrap inputs inside a MediatR command to trigger our outbox handler!
-            var command = new UpdateSocialPublicProfileCommand(
-                userId,
-                request.FullName,
-                request.JobTitle,
-                request.Headline,
-                request.Tagline,
-                request.Bio,
-                request.Phone,
-                request.Location,
-                request.Website,
-                request.SocialLinks
-            );
+        var userId = Guid.Parse(userIdClaim);
 
-            var result = await _mediator.Send(command);
+        var command = new UpdateSocialPublicProfileCommand(
+            userId,
+            request.FullName,
+            request.JobTitle,
+            request.Headline,
+            request.Tagline,
+            request.Bio,
+            request.Phone,
+            request.Location,
+            request.Website,
+            request.SocialLinks
+        );
 
-            if (!result.Success)
-            {
-                return result.Message.Contains("not found", StringComparison.OrdinalIgnoreCase)
-                    ? NotFound(new { message = result.Message })
-                    : BadRequest(new { message = result.Message });
-            }
+        var result = await _mediator.Send(command);
 
-            return Ok(result);
+        if (!result.Success)
+        {
+            return result.Message.Contains("not found", StringComparison.OrdinalIgnoreCase)
+                ? NotFound(new { message = result.Message })
+                : BadRequest(new { message = result.Message });
+        }
+
+        return Ok(result);
     }
 
-
-
-
-
-
-
-   
     /// <summary>
     /// Delete social user account (Soft delete - 30 days reversible OR Hard delete - immediate permanent)
     /// </summary>
-    /// <remarks>
-    /// Option A (Soft Delete - Default):
-    /// - Account is deactivated for 30 days
-    /// - Can be restored by logging in again within 30 days
-    /// - Permanent deletion happens automatically after 30 days
-    /// 
-    /// Option B (Hard Delete):
-    /// - Set "permanentDelete": true
-    /// - Account and custom avatar are permanently deleted immediately
-    /// - This action CANNOT be undone
-    /// 
-    /// Sample request (Soft Delete):
-    /// {
-    ///     "confirmEmail": "user@example.com",
-    ///     "permanentDelete": false,
-    ///     "reason": "Taking a break"
-    /// }
-    /// 
-    /// Sample request (Hard Delete):
-    /// {
-    ///     "confirmEmail": "user@example.com",
-    ///     "permanentDelete": true
-    /// }
-    /// </remarks>
     [HttpDelete("users/account")]
     [Authorize]
     public async Task<IActionResult> DeleteSocialUserAccount([FromBody] DeleteSocialUserRequest request)
@@ -509,7 +604,7 @@ public class SocialAuthController : ControllerBase
         }
 
         var userIdClaim = User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
-        
+
         if (string.IsNullOrEmpty(userIdClaim))
         {
             return Unauthorized(new { message = "Invalid token" });
@@ -524,6 +619,15 @@ public class SocialAuthController : ControllerBase
             return BadRequest(new { message = result.Message });
         }
 
+        Response.Cookies.Delete(AuthCookieName, new CookieOptions
+        {
+            HttpOnly = true,
+            Secure = !_environment.IsDevelopment(),
+            SameSite = _environment.IsDevelopment() ? SameSiteMode.Lax : SameSiteMode.Strict,
+            Path = "/",
+            IsEssential = true
+        });
+
         return Ok(new
         {
             message = result.Message,
@@ -535,17 +639,6 @@ public class SocialAuthController : ControllerBase
     /// <summary>
     /// Restore a soft-deleted social user account (only works within 30 days)
     /// </summary>
-    /// <remarks>
-    /// This endpoint does NOT require a JWT token because the user cannot login after soft delete.
-    /// Instead, it uses email + OAuth provider for verification.
-    /// 
-    /// Sample request:
-    /// {
-    ///     "email": "user@example.com",
-    ///     "provider": "google"
-    /// }
-    /// </remarks>
-    
     [HttpPost("users/account/restore")]
     [AllowAnonymous]
     public async Task<IActionResult> RestoreSocialUserAccount([FromBody] RestoreSocialAccountRequest request)
@@ -555,8 +648,13 @@ public class SocialAuthController : ControllerBase
             return BadRequest(new { message = "Email is required" });
         }
 
+        if (string.IsNullOrEmpty(request.AdminKey) || !_adminKeyValidator.IsValidAdminKey(request.AdminKey))
+        {
+            return Unauthorized(new { message = "Invalid admin key" });
+        }
+
         var user = await _socialUserRepository.GetByEmailAsync(request.Email);
-        
+
         if (user == null)
         {
             return NotFound(new { message = "User not found" });
@@ -592,7 +690,7 @@ public class SocialAuthController : ControllerBase
     public async Task<IActionResult> GetSocialUserAccountStatus()
     {
         var userIdClaim = User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
-        
+
         if (string.IsNullOrEmpty(userIdClaim))
         {
             return Unauthorized(new { message = "Invalid token" });
@@ -616,13 +714,8 @@ public class SocialAuthController : ControllerBase
         });
     }
 
-
-
-
-
-
     /// <summary>
-    /// Upload avatar for social user (after profile completion)
+    /// Upload avatar for social user
     /// </summary>
     [HttpPost("users/avatar")]
     [Authorize]
@@ -635,7 +728,7 @@ public class SocialAuthController : ControllerBase
         }
 
         var userIdClaim = User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
-        
+
         if (string.IsNullOrEmpty(userIdClaim))
         {
             return Unauthorized(new { message = "Invalid token" });
@@ -643,11 +736,11 @@ public class SocialAuthController : ControllerBase
 
         var userId = Guid.Parse(userIdClaim);
         var command = new UploadSocialUserAvatarCommand(userId, file);
-        
+
         try
         {
             var result = await _mediator.Send(command);
-            
+
             if (result == null)
             {
                 return NotFound(new { message = "User not found" });
@@ -663,57 +756,88 @@ public class SocialAuthController : ControllerBase
         {
             return BadRequest(new { message = ex.Message });
         }
-        catch (Exception ex)
+        catch (Exception)
         {
-            return StatusCode(500, new { message = ex.Message });
+            return StatusCode(500, new { message = "Avatar upload failed" });
         }
-    }
-
-    private string ExtractAccessToken(string response)
-    {
-        var parts = response.Split('&');
-        foreach (var part in parts)
-        {
-            if (part.StartsWith("access_token="))
-            {
-                return part.Substring("access_token=".Length);
-            }
-        }
-        return string.Empty;
     }
 }
 
-
-// Helper classes for OAuth responses
+// Helper models for OAuth serialization
 public class GoogleTokenResponse
 {
-    public string access_token { get; set; } = string.Empty;
-    public string id_token { get; set; } = string.Empty;
-    public int expires_in { get; set; }
-    public string token_type { get; set; } = string.Empty;
-    public string scope { get; set; } = string.Empty;
+    [JsonPropertyName("access_token")]
+    public string AccessToken { get; set; } = string.Empty;
+
+    [JsonPropertyName("id_token")]
+    public string IdToken { get; set; } = string.Empty;
+
+    [JsonPropertyName("expires_in")]
+    public int ExpiresIn { get; set; }
+
+    [JsonPropertyName("token_type")]
+    public string TokenType { get; set; } = string.Empty;
+
+    [JsonPropertyName("scope")]
+    public string Scope { get; set; } = string.Empty;
 }
 
 public class GoogleUserInfo
 {
+    [JsonPropertyName("id")]
     public string Id { get; set; } = string.Empty;
+
+    [JsonPropertyName("email")]
     public string Email { get; set; } = string.Empty;
+
+    [JsonPropertyName("email_verified")]
+    public bool EmailVerified { get; set; }
+
+    [JsonPropertyName("name")]
     public string Name { get; set; } = string.Empty;
+
+    [JsonPropertyName("picture")]
     public string Picture { get; set; } = string.Empty;
+}
+
+public class GitHubTokenResponse
+{
+    [JsonPropertyName("access_token")]
+    public string AccessToken { get; set; } = string.Empty;
+
+    [JsonPropertyName("token_type")]
+    public string TokenType { get; set; } = string.Empty;
+
+    [JsonPropertyName("scope")]
+    public string Scope { get; set; } = string.Empty;
 }
 
 public class GitHubUserInfo
 {
+    [JsonPropertyName("id")]
     public long Id { get; set; }
+
+    [JsonPropertyName("login")]
     public string Login { get; set; } = string.Empty;
+
+    [JsonPropertyName("email")]
     public string Email { get; set; } = string.Empty;
+
+    [JsonPropertyName("name")]
     public string Name { get; set; } = string.Empty;
+
+    [JsonPropertyName("avatar_url")]
     public string AvatarUrl { get; set; } = string.Empty;
 }
 
 public class GitHubEmail
 {
+    [JsonPropertyName("email")]
     public string Email { get; set; } = string.Empty;
+
+    [JsonPropertyName("primary")]
     public bool Primary { get; set; }
+
+    [JsonPropertyName("verified")]
     public bool Verified { get; set; }
 }

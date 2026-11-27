@@ -222,22 +222,11 @@ public sealed class RegisterAdminHandler : IRequestHandler<RegisterAdminCommand,
             registeredAt = DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ")
         };
 
-        // 📬 Post Office Channel: Microservice messaging notifications (Welcome emails)
+        // 📬 Single Outbox Entry: Event will be polled by notification-service
         await OutboxHelper.AddToOutboxAsync(
             _outboxRepository,
             eventType: "admin.registered",
             routingKey: "admin.registered",
-            broker: "rabbitmq",
-            payload: registrationPayload,
-            userId: adminEntity.Id.ToString(),
-            userType: "admin");
-
-        // 🗄️ Big Archive Channel: Persistent event sourcing cluster timeline
-        await OutboxHelper.AddToOutboxAsync(
-            _outboxRepository,
-            eventType: "auth-events",
-            routingKey: "admin.registered",
-            broker: "kafka",
             payload: registrationPayload,
             userId: adminEntity.Id.ToString(),
             userType: "admin");

@@ -67,11 +67,8 @@ public sealed class UpdateAdminPublicProfileHandler : IRequestHandler<UpdateAdmi
             timestamp = DateTime.UtcNow
         };
 
-        // 📬 Post Office: Broadcast instant lightweight session sync updates to surrounding contexts
-        await OutboxHelper.AddToOutboxAsync(_outboxRepository, "admin.profile_updated", "admin.profile_updated", "rabbitmq", profileChangedEvent);
-
-        // 🗄️ Big Archive: Log chronological timeline entry to Aiven cluster disk permanently
-        await OutboxHelper.AddToOutboxAsync(_outboxRepository, "auth-events", "admin.profile_updated", "kafka", profileChangedEvent);
+        // Single outbox row for the API-based delivery model
+        await OutboxHelper.AddToOutboxAsync(_outboxRepository, "admin.profile_updated", "admin.profile_updated", profileChangedEvent);
 
         // 🏗️ Rules Applied: SINGLE UNIFIED ATOMIC DATABASE TRANSACTION COMMIT BOUNDARY
         await _unitOfWork.SaveChangesAsync(cancellationToken);

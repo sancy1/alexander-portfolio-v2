@@ -12,14 +12,15 @@ import (
 )
 
 type Config struct {
-	Server   ServerConfig   `mapstructure:"server"`
-	Database DatabaseConfig `mapstructure:"database"`
-	Kafka    KafkaConfig    `mapstructure:"kafka"`
-	Redis    RedisConfig    `mapstructure:"redis"`
-	JWT      JWTConfig      `mapstructure:"jwt"`
-	App      AppConfig      `mapstructure:"app"`
-	Swagger  SwaggerConfig  `mapstructure:"swagger"`
-	RabbitMQ RabbitMQConfig `mapstructure:"rabbitmq"`
+	Server     ServerConfig     `mapstructure:"server"`
+	Database   DatabaseConfig   `mapstructure:"database"`
+	Kafka      KafkaConfig      `mapstructure:"kafka"`
+	Redis      RedisConfig      `mapstructure:"redis"`
+	JWT        JWTConfig        `mapstructure:"jwt"`
+	App        AppConfig        `mapstructure:"app"`
+	Swagger    SwaggerConfig    `mapstructure:"swagger"`
+	RabbitMQ   RabbitMQConfig   `mapstructure:"rabbitmq"`
+	AuthService AuthServiceConfig `mapstructure:"auth_service"`
 }
 
 type ServerConfig struct {
@@ -76,8 +77,9 @@ func (c *RedisConfig) Addr() string {
 }
 
 type JWTConfig struct {
-	Secret string `mapstructure:"secret"`
-	Issuer string `mapstructure:"issuer"`
+	Secret   string `mapstructure:"secret"`
+	Issuer   string `mapstructure:"issuer"`
+	Audience string `mapstructure:"audience"`
 }
 
 type AppConfig struct {
@@ -97,6 +99,11 @@ type RabbitMQConfig struct {
 	Username string `mapstructure:"username"`
 	Password string `mapstructure:"password"`
 	VHost    string `mapstructure:"virtual_host"`
+}
+
+type AuthServiceConfig struct {
+	URL    string `mapstructure:"url"`
+	APIKey string `mapstructure:"api_key"`
 }
 
 func Load(configPath string) (*Config, error) {
@@ -130,6 +137,20 @@ func Load(configPath string) (*Config, error) {
 	}
 
 	bindEnvOverrides(&config)
+
+	// Security: Validate required secrets in production
+	if config.App.Env == "production" {
+		if config.Swagger.AdminPassword == "" {
+			return nil, fmt.Errorf("SWAGGER_ADMIN_PASSWORD must be set in production")
+		}
+		if config.JWT.Secret == "" {
+			return nil, fmt.Errorf("JWT_SECRET must be set in production")
+		}
+		if config.AuthService.APIKey == "" {
+			return nil, fmt.Errorf("INTER_SERVICE_API_KEY must be set in production")
+		}
+	}
+
 	return &config, nil
 }
 
@@ -151,8 +172,11 @@ func setDefaults() {
 	viper.SetDefault("redis.port", "6379")
 	viper.SetDefault("redis.db", 0)
 	viper.SetDefault("app.env", "development")
+	viper.SetDefault("jwt.issuer", "auth-service")
+	viper.SetDefault("jwt.audience", "portfolio-api")
 	viper.SetDefault("swagger.admin_user", "admin")
-	viper.SetDefault("swagger.admin_password", "swagger-secure-password-2026")
+	// REMOVED: viper.SetDefault("swagger.admin_password", "swagger-secure-password-2026")
+	// Security: No default password - must be explicitly configured via SWAGGER_ADMIN_PASSWORD env var
 	viper.SetDefault("kafka.brokers", []string{"localhost:9092"})
 	viper.SetDefault("kafka.topic", "notifications")
 	viper.SetDefault("kafka.consumer_group", "notification-service")
@@ -169,6 +193,9 @@ func bindViperExplicitKeys() {
 	_ = viper.BindEnv("app.env", "APP_ENV")
 	_ = viper.BindEnv("app.name", "APP_NAME")
 	_ = viper.BindEnv("app.version", "APP_VERSION")
+	_ = viper.BindEnv("jwt.secret", "JWT_SECRET")
+	_ = viper.BindEnv("jwt.issuer", "JWT_ISSUER")
+	_ = viper.BindEnv("jwt.audience", "JWT_AUDIENCE")
 	_ = viper.BindEnv("DATABASE_URL")
 	_ = viper.BindEnv("DB_HOST")
 	_ = viper.BindEnv("DB_PORT")
@@ -195,6 +222,9 @@ func bindViperExplicitKeys() {
 	_ = viper.BindEnv("rabbitmq.username", "RABBITMQ_USERNAME")
 	_ = viper.BindEnv("rabbitmq.password", "RABBITMQ_PASSWORD")
 	_ = viper.BindEnv("rabbitmq.virtual_host", "RABBITMQ_VIRTUAL_HOST")
+	// Auth Service environment bindings
+	_ = viper.BindEnv("auth_service.url", "AUTH_SERVICE_URL")
+	_ = viper.BindEnv("auth_service.api_key", "INTER_SERVICE_API_KEY")
 }
 
 func bindEnvOverrides(cfg *Config) {
@@ -212,6 +242,15 @@ func bindEnvOverrides(cfg *Config) {
 	}
 	if version := viper.GetString("APP_VERSION"); version != "" {
 		cfg.App.Version = version
+	}
+	if secret := viper.GetString("JWT_SECRET"); secret != "" {
+		cfg.JWT.Secret = secret
+	}
+	if issuer := viper.GetString("JWT_ISSUER"); issuer != "" {
+		cfg.JWT.Issuer = issuer
+	}
+	if audience := viper.GetString("JWT_AUDIENCE"); audience != "" {
+		cfg.JWT.Audience = audience
 	}
 	if dbURL := viper.GetString("DATABASE_URL"); dbURL != "" {
 		cfg.Database.DatabaseURL = dbURL
@@ -303,6 +342,14 @@ func bindEnvOverrides(cfg *Config) {
 	}
 	if vhost := viper.GetString("RABBITMQ_VIRTUAL_HOST"); vhost != "" {
 		cfg.RabbitMQ.VHost = vhost
+	}
+
+	// Auth Service environment overrides
+	if url := viper.GetString("AUTH_SERVICE_URL"); url != "" {
+		cfg.AuthService.URL = url
+	}
+	if apiKey := viper.GetString("INTER_SERVICE_API_KEY"); apiKey != "" {
+		cfg.AuthService.APIKey = apiKey
 	}
 
 	targetHost := cfg.Database.Host

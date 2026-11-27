@@ -12,11 +12,13 @@ public class CompleteUserProfileCommand : IRequest<AuthResponse>
     public Guid UserId { get; set; }
     public string DisplayName { get; set; }
     public string? AvatarUrl { get; set; }
+    public string? RegistrationToken { get; set; }
 
-    public CompleteUserProfileCommand(Guid userId, string displayName, string? avatarUrl)
+    public CompleteUserProfileCommand(Guid userId, string displayName, string? avatarUrl, string? registrationToken = null)
     {
         UserId = userId;
         DisplayName = displayName;
         AvatarUrl = avatarUrl;
+        RegistrationToken = registrationToken;
     }
 }

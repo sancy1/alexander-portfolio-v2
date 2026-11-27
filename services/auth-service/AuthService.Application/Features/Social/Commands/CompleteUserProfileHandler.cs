@@ -1,3 +1,5 @@
+
+
 // File: AuthService.Application/Features/Social/Commands/CompleteUserProfileHandler.cs
 // Purpose: Handles social user profile completion
 // Layer: Application
@@ -27,7 +29,22 @@ public class CompleteUserProfileHandler : IRequestHandler<CompleteUserProfileCom
 
     public async Task<AuthResponse> Handle(CompleteUserProfileCommand request, CancellationToken cancellationToken)
     {
-        var user = await _socialUserRepository.GetByIdAsync(request.UserId);
+        // Require a valid, short-lived registration token that binds to the user being completed.
+        if (string.IsNullOrWhiteSpace(request.RegistrationToken))
+        {
+            return AuthResponse.CreateFailure("Registration token is required");
+        }
+
+        var tokenUserId = _jwtGenerator.ValidateRegistrationToken(request.RegistrationToken);
+        if (tokenUserId == null)
+        {
+            return AuthResponse.CreateFailure("Invalid or expired registration token");
+        }
+
+        // The registration token is the authoritative source of the userId.
+        var userId = tokenUserId.Value;
+
+        var user = await _socialUserRepository.GetByIdAsync(userId);
         
         if (user == null)
         {

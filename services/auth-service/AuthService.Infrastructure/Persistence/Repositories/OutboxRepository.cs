@@ -61,4 +61,18 @@ public class OutboxRepository : IOutboxRepository
         
         _context.OutboxMessages.RemoveRange(oldMessages);
     }
+
+    public async Task MarkMessagesAsProcessedAsync(List<Guid> messageIds)
+    {
+        var messages = await _context.OutboxMessages
+            .Where(m => messageIds.Contains(m.Id))
+            .ToListAsync();
+
+        foreach (var message in messages)
+        {
+            message.ProcessedAt = DateTime.UtcNow;
+        }
+
+        _context.OutboxMessages.UpdateRange(messages);
+    }
 }

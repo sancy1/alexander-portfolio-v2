@@ -1,13 +1,836 @@
 basePath: /
+definitions:
+  github_com_sancy1_alexander-portfolio-v2_services_notification-service_internal_application_dto.BulkOperationRequest:
+    properties:
+      ids:
+        items:
+          type: string
+        minItems: 1
+        type: array
+    required:
+    - ids
+    type: object
+  github_com_sancy1_alexander-portfolio-v2_services_notification-service_internal_application_dto.DigestRequest:
+    properties:
+      enabled:
+        type: boolean
+      frequency:
+        type: string
+      time:
+        type: string
+    type: object
+  github_com_sancy1_alexander-portfolio-v2_services_notification-service_internal_application_dto.MuteServiceRequest:
+    properties:
+      service:
+        maxLength: 100
+        minLength: 1
+        type: string
+    required:
+    - service
+    type: object
+  github_com_sancy1_alexander-portfolio-v2_services_notification-service_internal_application_dto.MuteTypeRequest:
+    properties:
+      notificationType:
+        maxLength: 100
+        minLength: 1
+        type: string
+    required:
+    - notificationType
+    type: object
+  github_com_sancy1_alexander-portfolio-v2_services_notification-service_internal_application_dto.NotificationResponseDTO:
+    properties:
+      actions:
+        additionalProperties: true
+        type: object
+      createdAt:
+        type: string
+      deliveredAt:
+        type: string
+      eventType:
+        type: string
+      expiresAt:
+        type: string
+      id:
+        type: string
+      isArchived:
+        type: boolean
+      isCritical:
+        type: boolean
+      isDeleted:
+        type: boolean
+      isDismissed:
+        type: boolean
+      isFlagged:
+        type: boolean
+      isPinned:
+        type: boolean
+      isRead:
+        type: boolean
+      message:
+        type: string
+      metadata:
+        additionalProperties: true
+        type: object
+      notificationType:
+        type: string
+      priority:
+        type: string
+      readAt:
+        type: string
+      seenAt:
+        type: string
+      shortMessage:
+        type: string
+      sourceService:
+        type: string
+      title:
+        type: string
+      userId:
+        type: string
+      userType:
+        type: string
+    type: object
+  github_com_sancy1_alexander-portfolio-v2_services_notification-service_internal_application_dto.PaginatedResponse:
+    properties:
+      data: {}
+      page:
+        type: integer
+      pageSize:
+        type: integer
+      total:
+        type: integer
+      totalPages:
+        type: integer
+    type: object
+  github_com_sancy1_alexander-portfolio-v2_services_notification-service_internal_application_dto.PreferenceResponseDTO:
+    properties:
+      autoArchiveReadDays:
+        type: integer
+      autoDeleteDays:
+        type: integer
+      autoDeleteEnabled:
+        type: boolean
+      autoDeleteReadOnly:
+        type: boolean
+      defaultPageSize:
+        type: integer
+      digestEnabled:
+        type: boolean
+      digestFrequency:
+        type: string
+      digestTime:
+        type: string
+      emailAddress:
+        type: string
+      emailEnabled:
+        type: boolean
+      groupByService:
+        type: boolean
+      id:
+        type: string
+      inAppEnabled:
+        type: boolean
+      mutedNotificationTypes:
+        items:
+          type: string
+        type: array
+      mutedPriorities:
+        items:
+          type: string
+        type: array
+      mutedServices:
+        items:
+          type: string
+        type: array
+      phoneNumber:
+        type: string
+      pushEnabled:
+        type: boolean
+      quietHoursEnabled:
+        type: boolean
+      quietHoursEnd:
+        type: string
+      quietHoursStart:
+        type: string
+      quietHoursTimezone:
+        type: string
+      smsEnabled:
+        type: boolean
+      sortOrder:
+        type: string
+      userId:
+        type: string
+      userType:
+        type: string
+      webhookEnabled:
+        type: boolean
+      webhookUrl:
+        type: string
+    type: object
+  github_com_sancy1_alexander-portfolio-v2_services_notification-service_internal_application_dto.QuietHoursRequest:
+    properties:
+      enabled:
+        type: boolean
+      end:
+        type: string
+      start:
+        type: string
+      timezone:
+        type: string
+    type: object
+  github_com_sancy1_alexander-portfolio-v2_services_notification-service_internal_application_dto.RegisterDeviceRequest:
+    properties:
+      appVersion:
+        maxLength: 50
+        type: string
+      deviceId:
+        maxLength: 255
+        minLength: 1
+        type: string
+      deviceModel:
+        maxLength: 100
+        type: string
+      deviceName:
+        maxLength: 255
+        type: string
+      deviceType:
+        enum:
+        - ios
+        - android
+        - web
+        - desktop
+        type: string
+      language:
+        maxLength: 10
+        minLength: 2
+        type: string
+      osVersion:
+        maxLength: 50
+        type: string
+      pushProvider:
+        enum:
+        - fcm
+        - apns
+        - webpush
+        type: string
+      pushToken:
+        maxLength: 500
+        minLength: 1
+        type: string
+      timezone:
+        type: string
+    required:
+    - deviceId
+    - pushToken
+    type: object
+  github_com_sancy1_alexander-portfolio-v2_services_notification-service_internal_application_dto.UnreadCountResponse:
+    properties:
+      unreadCount:
+        type: integer
+    type: object
+  github_com_sancy1_alexander-portfolio-v2_services_notification-service_internal_application_dto.UpdatePreferenceRequest:
+    properties:
+      autoDeleteDays:
+        maximum: 365
+        minimum: 1
+        type: integer
+      autoDeleteEnabled:
+        type: boolean
+      digestEnabled:
+        type: boolean
+      digestFrequency:
+        type: string
+      digestTime:
+        type: string
+      emailAddress:
+        type: string
+      emailEnabled:
+        type: boolean
+      inAppEnabled:
+        type: boolean
+      mutedNotificationTypes:
+        items:
+          type: string
+        type: array
+      mutedPriorities:
+        items:
+          type: string
+        type: array
+      mutedServices:
+        items:
+          type: string
+        type: array
+      phoneNumber:
+        type: string
+      pushEnabled:
+        type: boolean
+      quietHoursEnabled:
+        type: boolean
+      quietHoursEnd:
+        type: string
+      quietHoursStart:
+        type: string
+      quietHoursTimezone:
+        type: string
+      smsEnabled:
+        type: boolean
+      webhookEnabled:
+        type: boolean
+      webhookUrl:
+        type: string
+    type: object
 info:
   contact: {}
-  description: Core notification handling engine.
+  description: Core notification handling engine for Alexander Portfolio.
   title: Notification Service API
   version: "1.0"
 paths:
+  /api/v1/admin/analytics/daily:
+    get:
+      parameters:
+      - description: Start date YYYY-MM-DD
+        in: query
+        name: start_date
+        type: string
+      - description: End date YYYY-MM-DD
+        in: query
+        name: end_date
+        type: string
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties: true
+            type: object
+        "403":
+          description: Forbidden
+          schema:
+            additionalProperties: true
+            type: object
+      security:
+      - BearerAuth: []
+      summary: Get daily notification analytics
+      tags:
+      - Admin Analytics
+  /api/v1/admin/analytics/notification-types:
+    get:
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties: true
+            type: object
+        "403":
+          description: Forbidden
+          schema:
+            additionalProperties: true
+            type: object
+      security:
+      - BearerAuth: []
+      summary: Get notification type analytics
+      tags:
+      - Admin Analytics
+  /api/v1/admin/analytics/user/{user_id}:
+    get:
+      parameters:
+      - description: User UUID
+        in: path
+        name: user_id
+        required: true
+        type: string
+      - description: Start date YYYY-MM-DD
+        in: query
+        name: start_date
+        type: string
+      - description: End date YYYY-MM-DD
+        in: query
+        name: end_date
+        type: string
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties: true
+            type: object
+        "403":
+          description: Forbidden
+          schema:
+            additionalProperties: true
+            type: object
+      security:
+      - BearerAuth: []
+      summary: Get notification analytics for a user
+      tags:
+      - Admin Analytics
+  /api/v1/devices:
+    get:
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties: true
+            type: object
+      security:
+      - BearerAuth: []
+      summary: List the current user's devices
+      tags:
+      - Devices
+  /api/v1/devices/{device_id}:
+    delete:
+      parameters:
+      - description: Device identifier
+        in: path
+        name: device_id
+        required: true
+        type: string
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties: true
+            type: object
+      security:
+      - BearerAuth: []
+      summary: Unregister a device
+      tags:
+      - Devices
+  /api/v1/devices/{device_id}/last-active:
+    patch:
+      parameters:
+      - description: Device identifier
+        in: path
+        name: device_id
+        required: true
+        type: string
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties: true
+            type: object
+      security:
+      - BearerAuth: []
+      summary: Update device activity timestamp
+      tags:
+      - Devices
+  /api/v1/devices/register:
+    post:
+      parameters:
+      - description: Device registration
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/github_com_sancy1_alexander-portfolio-v2_services_notification-service_internal_application_dto.RegisterDeviceRequest'
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties: true
+            type: object
+      security:
+      - BearerAuth: []
+      summary: Register a push notification device
+      tags:
+      - Devices
+  /api/v1/notifications:
+    get:
+      parameters:
+      - description: Page number
+        in: query
+        name: page
+        type: integer
+      - description: Page size (1-100)
+        in: query
+        name: pageSize
+        type: integer
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/github_com_sancy1_alexander-portfolio-v2_services_notification-service_internal_application_dto.PaginatedResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            additionalProperties: true
+            type: object
+      security:
+      - BearerAuth: []
+      summary: List the current user's notifications
+      tags:
+      - Notifications
+  /api/v1/notifications/{id}:
+    delete:
+      parameters:
+      - description: Notification UUID
+        in: path
+        name: id
+        required: true
+        type: string
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties: true
+            type: object
+      security:
+      - BearerAuth: []
+      summary: Delete a notification
+      tags:
+      - Notifications
+    get:
+      parameters:
+      - description: Notification UUID
+        in: path
+        name: id
+        required: true
+        type: string
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/github_com_sancy1_alexander-portfolio-v2_services_notification-service_internal_application_dto.NotificationResponseDTO'
+        "404":
+          description: Not Found
+          schema:
+            additionalProperties: true
+            type: object
+      security:
+      - BearerAuth: []
+      summary: Get one notification
+      tags:
+      - Notifications
+  /api/v1/notifications/{id}/archive:
+    patch:
+      parameters:
+      - description: Notification UUID
+        in: path
+        name: id
+        required: true
+        type: string
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties: true
+            type: object
+      security:
+      - BearerAuth: []
+      summary: Archive a notification
+      tags:
+      - Notifications
+  /api/v1/notifications/{id}/dismiss:
+    post:
+      parameters:
+      - description: Notification UUID
+        in: path
+        name: id
+        required: true
+        type: string
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties: true
+            type: object
+      security:
+      - BearerAuth: []
+      summary: Dismiss a notification
+      tags:
+      - Notifications
+  /api/v1/notifications/{id}/flag:
+    post:
+      parameters:
+      - description: Notification UUID
+        in: path
+        name: id
+        required: true
+        type: string
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties: true
+            type: object
+      security:
+      - BearerAuth: []
+      summary: Flag a notification
+      tags:
+      - Notifications
+  /api/v1/notifications/{id}/pin:
+    post:
+      parameters:
+      - description: Notification UUID
+        in: path
+        name: id
+        required: true
+        type: string
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties: true
+            type: object
+      security:
+      - BearerAuth: []
+      summary: Pin a notification
+      tags:
+      - Notifications
+  /api/v1/notifications/{id}/read:
+    patch:
+      parameters:
+      - description: Notification UUID
+        in: path
+        name: id
+        required: true
+        type: string
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties: true
+            type: object
+      security:
+      - BearerAuth: []
+      summary: Mark a notification as read
+      tags:
+      - Notifications
+  /api/v1/notifications/{id}/restore:
+    patch:
+      parameters:
+      - description: Notification UUID
+        in: path
+        name: id
+        required: true
+        type: string
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties: true
+            type: object
+      security:
+      - BearerAuth: []
+      summary: Restore an archived notification
+      tags:
+      - Notifications
+  /api/v1/notifications/{id}/unread:
+    patch:
+      parameters:
+      - description: Notification UUID
+        in: path
+        name: id
+        required: true
+        type: string
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties: true
+            type: object
+      security:
+      - BearerAuth: []
+      summary: Mark a notification as unread
+      tags:
+      - Notifications
+  /api/v1/notifications/bulk-delete:
+    delete:
+      parameters:
+      - description: Notification IDs
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/github_com_sancy1_alexander-portfolio-v2_services_notification-service_internal_application_dto.BulkOperationRequest'
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties: true
+            type: object
+      security:
+      - BearerAuth: []
+      summary: Delete multiple notifications
+      tags:
+      - Notifications
+  /api/v1/notifications/bulk-read:
+    post:
+      parameters:
+      - description: Notification IDs
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/github_com_sancy1_alexander-portfolio-v2_services_notification-service_internal_application_dto.BulkOperationRequest'
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties: true
+            type: object
+      security:
+      - BearerAuth: []
+      summary: Mark multiple notifications as read
+      tags:
+      - Notifications
+  /api/v1/notifications/unread-count:
+    get:
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/github_com_sancy1_alexander-portfolio-v2_services_notification-service_internal_application_dto.UnreadCountResponse'
+      security:
+      - BearerAuth: []
+      summary: Get the current user's unread count
+      tags:
+      - Notifications
+  /api/v1/ping:
+    get:
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+      summary: Check API reachability
+      tags:
+      - Health
+  /api/v1/preferences:
+    get:
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/github_com_sancy1_alexander-portfolio-v2_services_notification-service_internal_application_dto.PreferenceResponseDTO'
+      security:
+      - BearerAuth: []
+      summary: Get notification preferences
+      tags:
+      - Preferences
+    put:
+      parameters:
+      - description: Preference updates
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/github_com_sancy1_alexander-portfolio-v2_services_notification-service_internal_application_dto.UpdatePreferenceRequest'
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/github_com_sancy1_alexander-portfolio-v2_services_notification-service_internal_application_dto.PreferenceResponseDTO'
+      security:
+      - BearerAuth: []
+      summary: Update notification preferences
+      tags:
+      - Preferences
+  /api/v1/preferences/digest:
+    patch:
+      parameters:
+      - description: Digest settings
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/github_com_sancy1_alexander-portfolio-v2_services_notification-service_internal_application_dto.DigestRequest'
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties: true
+            type: object
+      security:
+      - BearerAuth: []
+      summary: Configure digest notifications
+      tags:
+      - Preferences
+  /api/v1/preferences/mute/service:
+    patch:
+      parameters:
+      - description: Service name
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/github_com_sancy1_alexander-portfolio-v2_services_notification-service_internal_application_dto.MuteServiceRequest'
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties: true
+            type: object
+      security:
+      - BearerAuth: []
+      summary: Mute notifications from a service
+      tags:
+      - Preferences
+  /api/v1/preferences/mute/type:
+    patch:
+      parameters:
+      - description: Notification type
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/github_com_sancy1_alexander-portfolio-v2_services_notification-service_internal_application_dto.MuteTypeRequest'
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties: true
+            type: object
+      security:
+      - BearerAuth: []
+      summary: Mute a notification type
+      tags:
+      - Preferences
+  /api/v1/preferences/quiet-hours:
+    patch:
+      parameters:
+      - description: Quiet hours settings
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/github_com_sancy1_alexander-portfolio-v2_services_notification-service_internal_application_dto.QuietHoursRequest'
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties: true
+            type: object
+      security:
+      - BearerAuth: []
+      summary: Configure quiet hours
+      tags:
+      - Preferences
+  /api/v1/preferences/unmute/service:
+    patch:
+      parameters:
+      - description: Service name
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/github_com_sancy1_alexander-portfolio-v2_services_notification-service_internal_application_dto.MuteServiceRequest'
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties: true
+            type: object
+      security:
+      - BearerAuth: []
+      summary: Unmute notifications from a service
+      tags:
+      - Preferences
   /health:
     get:
-      description: Returns the status of the database, kafka, and service
+      description: Returns the status of the database, kafka, rabbitmq, redis, and
+        service
       produces:
       - application/json
       responses:
@@ -19,4 +842,74 @@ paths:
       summary: Check service health
       tags:
       - Health
+  /metrics:
+    get:
+      produces:
+      - text/plain
+      responses:
+        "200":
+          description: OK
+          schema:
+            type: string
+      summary: Expose Prometheus metrics
+      tags:
+      - Health
+  /ready:
+    get:
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "503":
+          description: Service Unavailable
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+      summary: Check service readiness
+      tags:
+      - Health
+  /ws:
+    get:
+      description: Connect with the JWT in the token query parameter.
+      parameters:
+      - description: JWT token
+        in: query
+        name: token
+        required: true
+        type: string
+      responses:
+        "101":
+          description: Switching Protocols
+          schema:
+            type: string
+        "401":
+          description: Unauthorized
+          schema:
+            additionalProperties: true
+            type: object
+      summary: Open a real-time notification WebSocket
+      tags:
+      - WebSocket
+  /ws/metrics:
+    get:
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties:
+              type: integer
+            type: object
+      summary: Get active WebSocket connection count
+      tags:
+      - Health
+securityDefinitions:
+  BearerAuth:
+    description: Enter `Bearer <JWT>`.
+    in: header
+    name: Authorization
+    type: apiKey
 swagger: "2.0"

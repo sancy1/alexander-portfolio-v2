@@ -1,3 +1,138 @@
+
+// // File: AuthService.Infrastructure/Persistence/AppDbContext.cs
+// // Purpose: Entity Framework Core database context for auth service
+// // Layer: Infrastructure
+
+// using Microsoft.EntityFrameworkCore;
+// using AuthService.Domain.Entities;
+// using AuthService.Domain.Enums;
+
+// namespace AuthService.Infrastructure.Persistence;
+
+// public class AppDbContext : DbContext
+// {
+//     public AppDbContext(DbContextOptions<AppDbContext> options)
+//         : base(options)
+//     {
+//     }
+
+//     public DbSet<Admin> Admins { get; set; }
+//     public DbSet<SocialUser> SocialUsers { get; set; }
+//     public DbSet<OutboxMessage> OutboxMessages { get; set; }
+
+//     protected override void OnModelCreating(ModelBuilder modelBuilder)
+//     {
+//         base.OnModelCreating(modelBuilder);
+
+//         // Admin Configuration
+//         modelBuilder.Entity<Admin>(entity =>
+//         {
+//             entity.HasKey(e => e.Id);
+//             entity.HasIndex(e => e.Username).IsUnique();
+//             entity.HasIndex(e => e.Email).IsUnique();
+            
+//             entity.Property(e => e.Username)
+//                 .IsRequired()
+//                 .HasMaxLength(100);
+            
+//             entity.Property(e => e.Email)
+//                 .IsRequired()
+//                 .HasMaxLength(255);
+            
+//             entity.Property(e => e.PasswordHash)
+//                 .IsRequired()
+//                 .HasMaxLength(255);
+            
+//             entity.Property(e => e.Role)
+//                 .IsRequired()
+//                 .HasConversion<int>();
+            
+//             entity.Property(e => e.Status)
+//                 .IsRequired()
+//                 .HasConversion<int>();
+            
+//             entity.Property(e => e.CreatedAt).IsRequired();
+//             entity.Property(e => e.PasswordResetToken).HasMaxLength(255);
+//         });
+
+//         // SocialUser Configuration
+//         modelBuilder.Entity<SocialUser>(entity =>
+//         {
+//             entity.HasKey(e => e.Id);
+//             entity.HasIndex(e => e.ProviderId).IsUnique();
+//             entity.HasIndex(e => e.Email).IsUnique();
+            
+//             entity.Property(e => e.ProviderId)
+//                 .IsRequired()
+//                 .HasMaxLength(255);
+            
+//             entity.Property(e => e.Email)
+//                 .IsRequired()
+//                 .HasMaxLength(255);
+            
+//             entity.Property(e => e.Provider)
+//                 .IsRequired()
+//                 .HasConversion<int>();
+            
+//             entity.Property(e => e.DisplayName)
+//                 .IsRequired()
+//                 .HasMaxLength(200);
+            
+//             entity.Property(e => e.AvatarUrl).HasMaxLength(500);
+            
+//             entity.Property(e => e.Status)
+//                 .IsRequired()
+//                 .HasConversion<int>();
+            
+//             entity.Property(e => e.CreatedAt).IsRequired();
+//         });
+
+//         // OutboxMessage Configuration (SEPARATE - not inside Admin)
+//         modelBuilder.Entity<OutboxMessage>(entity =>
+//         {
+//             entity.ToTable("OutboxMessages");
+//             entity.HasKey(e => e.Id);
+//             entity.Property(e => e.EventType).HasMaxLength(100);
+//             entity.Property(e => e.RoutingKey).HasMaxLength(100);
+//             entity.Property(e => e.Broker).HasMaxLength(50);
+//             entity.Property(e => e.IsProcessed).HasComputedColumnSql("(\"ProcessedAt\" IS NOT NULL)");
+//         });
+//     }
+// }
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 // File: AuthService.Infrastructure/Persistence/AppDbContext.cs
 // Purpose: Entity Framework Core database context for auth service
 // Layer: Infrastructure
@@ -18,6 +153,7 @@ public class AppDbContext : DbContext
     public DbSet<Admin> Admins { get; set; }
     public DbSet<SocialUser> SocialUsers { get; set; }
     public DbSet<OutboxMessage> OutboxMessages { get; set; }
+    public DbSet<EventRoute> EventRoutes { get; set; }
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -86,7 +222,7 @@ public class AppDbContext : DbContext
             entity.Property(e => e.CreatedAt).IsRequired();
         });
 
-        // OutboxMessage Configuration (SEPARATE - not inside Admin)
+        // OutboxMessage Configuration
         modelBuilder.Entity<OutboxMessage>(entity =>
         {
             entity.ToTable("OutboxMessages");
@@ -95,6 +231,52 @@ public class AppDbContext : DbContext
             entity.Property(e => e.RoutingKey).HasMaxLength(100);
             entity.Property(e => e.Broker).HasMaxLength(50);
             entity.Property(e => e.IsProcessed).HasComputedColumnSql("(\"ProcessedAt\" IS NOT NULL)");
+        });
+
+        // EventRoute Configuration
+        modelBuilder.Entity<EventRoute>(entity =>
+        {
+            entity.ToTable("EventRoutes");
+            entity.HasKey(e => e.Id);
+            
+            entity.Property(e => e.EventType)
+                .IsRequired()
+                .HasMaxLength(100);
+            
+            entity.Property(e => e.TargetService)
+                .IsRequired()
+                .HasMaxLength(100);
+            
+            entity.Property(e => e.TargetEndpoint)
+                .IsRequired()
+                .HasMaxLength(500);
+            
+            entity.Property(e => e.HttpMethod)
+                .HasMaxLength(10)
+                .HasDefaultValue("POST");
+            
+            entity.Property(e => e.Headers)
+                .HasColumnType("jsonb")
+                .HasDefaultValue("{}");
+            
+            entity.Property(e => e.IsActive)
+                .HasDefaultValue(true);
+            
+            entity.Property(e => e.CreatedAt)
+                .HasDefaultValueSql("CURRENT_TIMESTAMP");
+            
+            entity.Property(e => e.UpdatedAt)
+                .HasDefaultValueSql("CURRENT_TIMESTAMP");
+            
+            entity.HasIndex(e => new { e.EventType, e.IsActive })
+                .HasDatabaseName("IX_EventRoutes_EventType_IsActive");
+            
+            entity.HasIndex(e => e.TargetService)
+                .HasDatabaseName("IX_EventRoutes_TargetService");
+            
+            entity.HasIndex(e => new { e.EventType, e.TargetService })
+                .IsUnique()
+                .HasDatabaseName("UQ_EventRoutes_EventType_TargetService");
         });
     }
 }

@@ -48,14 +48,13 @@ public sealed class ResetPasswordHandler : IRequestHandler<ResetPasswordCommand,
                 severity = "High"
             };
 
-            // Write to Outbox for Kafka only (security audit)
+            // Single outbox row for the API-based delivery model
             await OutboxHelper.AddToOutboxAsync(
                 _outboxRepository,
-                "security-audit-logs",
                 "security.failed_password_reset",
-                "kafka",
+                "security.failed_password_reset",
                 failedResetEvent);
-                
+
             await _unitOfWork.SaveChangesAsync(cancellationToken);
             return false;
         }
@@ -75,14 +74,13 @@ public sealed class ResetPasswordHandler : IRequestHandler<ResetPasswordCommand,
                 severity = "High"
             };
 
-            // Write to Outbox for Kafka only (security audit)
+            // Single outbox row for the API-based delivery model
             await OutboxHelper.AddToOutboxAsync(
                 _outboxRepository,
-                "security-audit-logs",
                 "security.failed_password_reset",
-                "kafka",
+                "security.failed_password_reset",
                 failedResetEvent);
-                
+
             await _unitOfWork.SaveChangesAsync(cancellationToken);
             return false;
         }
@@ -106,20 +104,11 @@ public sealed class ResetPasswordHandler : IRequestHandler<ResetPasswordCommand,
             severity = "High"
         };
 
-        // 📬 Post Office Layer: Deliver real-time synchronization alerts to surrounding applications
+        // Single outbox row for the API-based delivery model
         await OutboxHelper.AddToOutboxAsync(
             _outboxRepository,
             "security.password_reset",
             "security.password_reset",
-            "rabbitmq",
-            successResetEvent);
-
-        // 🗄️ Big Archive Layer: Keep an indestructible ledger of high-severity actions
-        await OutboxHelper.AddToOutboxAsync(
-            _outboxRepository,
-            "security-audit-logs", // Uniform security classification mapping
-            "security.password_reset",
-            "kafka",
             successResetEvent);
 
         // 🏗️ Rules Applied: SINGLE TRANSACTION COMMIT ENTRY POINT

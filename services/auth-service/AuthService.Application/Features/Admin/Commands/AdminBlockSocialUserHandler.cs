@@ -33,13 +33,11 @@ public class AdminBlockSocialUserHandler : IRequestHandler<AdminBlockSocialUserC
         _socialUserRepository.Update(user);
         await _unitOfWork.SaveChangesAsync(cancellationToken);
 
-        // Log user blocked event to Kafka
+        // Single outbox row for the API-based delivery model
         await OutboxHelper.AddToOutboxAsync(
             _outboxRepository,
-            _unitOfWork,
             "user.blocked",
             "user.blocked",
-            "kafka",
             new
             {
                 eventType = "user.blocked",

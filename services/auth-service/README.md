@@ -2,12 +2,10 @@
   
 # 🏗️ Alexander Portfolio - Microservices Architecture
 
-![.NET](https://img.shields.io/badge/.NET-9.0-512BD4?style=for-the-badge&logo=dotnet&logoColor=white)
+![.NET](https://img.shields.io/badge/.NET-10-512BD4?style=for-the-badge&logo=dotnet&logoColor=white)
 ![C#](https://img.shields.io/badge/C%23-12.0-239120?style=for-the-badge&logo=csharp&logoColor=white)
 ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-4169E1?style=for-the-badge&logo=postgresql&logoColor=white)
 ![Redis](https://img.shields.io/badge/Redis-7.0-DC382D?style=for-the-badge&logo=redis&logoColor=white)
-![RabbitMQ](https://img.shields.io/badge/RabbitMQ-3.13-FF6600?style=for-the-badge&logo=rabbitmq&logoColor=white)
-![Kafka](https://img.shields.io/badge/Apache%20Kafka-3.6-231F20?style=for-the-badge&logo=apachekafka&logoColor=white)
 ![Docker](https://img.shields.io/badge/Docker-25.0-2496ED?style=for-the-badge&logo=docker&logoColor=white)
 ![Nx](https://img.shields.io/badge/Nx-19.0-143055?style=for-the-badge&logo=nx&logoColor=white)
 ![GitHub Actions](https://img.shields.io/badge/GitHub%20Actions-CI/CD-2088FF?style=for-the-badge&logo=githubactions&logoColor=white)
@@ -38,121 +36,82 @@ This project implements a **production-ready microservices architecture** follow
 
 ---
 
-### 🌐 System Architecture
+### 🌐 Current System Architecture
 
 ```mermaid
 graph TB
 
-%% =======================
-%% Client Layer
-%% =======================
 subgraph CLIENT["👥 Client Layer"]
     A[React Frontend]
     B[Mobile App]
 end
 
-%% =======================
-%% API Gateway
-%% =======================
 subgraph GATEWAY["🌐 API Gateway"]
     C[NGINX Reverse Proxy]
 end
 
-%% =======================
-%% Microservices
-%% =======================
 subgraph SERVICES["⚙️ Microservices"]
-    D[Auth Service<br/>.NET 9]
-    E[Blog Service<br/>Ruby on Rails]
-    F[AI Service<br/>FastAPI]
-    G[Core Service<br/>Go Gin]
+    D[Auth Service<br/>.NET 10]
+    E[Notification Service<br/>Go Gin]
 end
 
-%% =======================
-%% Message Brokers
-%% =======================
-subgraph MESSAGING["📨 Message Brokers"]
-    H[RabbitMQ<br/>Command Bus]
-    I[Apache Kafka<br/>Event Streaming]
-end
-
-%% =======================
-%% Data Layer
-%% =======================
 subgraph DATA["🗄️ Data Layer"]
     J[(PostgreSQL)]
-    K[(MongoDB)]
-    L[(Redis Cache)]
+    K[(Redis Cache)]
 end
-
-%% =======================
-%% Connections
-%% =======================
 
 A --> C
 B --> C
-
 C --> D
 C --> E
-C --> F
-C --> G
-
-D --> H
-D --> I
-E --> H
-F --> I
-G --> H
 
 D --> J
-D --> L
+D --> K
+E --> J
 E --> K
-F --> J
-G --> J
+
+D -. transactional outbox .-> E
+E -->|GET /api/outbox/pending| D
 ```
 
 ---
 
-### 🧠 Architecture Highlights
+### 🧠 Current Architecture Highlights
 
 - 🧩 **Microservices-based design**
 - 🏛️ **Clean Architecture per service**
-- 📦 **Event-driven communication**
-- ⚡ **Low coupling via API Gateway**
-- 📨 **Async messaging (RabbitMQ + Kafka)**
-- 🗄️ **Polyglot persistence (SQL + NoSQL)**
-- 🚀 **Scalable cloud-native structure**
+- 📦 **Transactional outbox pattern**
+- ⚡ **HTTP-based service integration**
+- 🔄 **Polling-based downstream delivery**
+- 🗄️ **PostgreSQL + Redis for persistence and cache/idempotency**
 
 ---
 
 ### 🔄 Data Flow Summary
 
-1. Client sends request → API Gateway  
-2. Gateway routes to correct microservice  
-3. Service executes business logic  
-4. Events emitted via RabbitMQ/Kafka  
-5. Data stored in appropriate database  
-6. Cache layer (Redis) improves performance  
-
-# 🚀 Alexander Portfolio V2
-
-> A modern **microservices-based portfolio platform** built with scalable architecture, enterprise-grade security, event-driven communication, and cloud-native deployment.
+1. Client sends request → API Gateway
+2. Gateway routes to auth-service or notification-service
+3. Auth-service executes logic and persists outbox rows
+4. Notification-service polls `/api/outbox/pending` over HTTP
+5. Events are ingested into inbox storage and processed to notifications
+6. Redis and PostgreSQL support cache and deduplication for the active flow
 
 ---
 
 # 🎯 Key Features
 
-| Feature | ✅ Implementation |
-|----------|------------------|
-| 🔐 Authentication | JWT with Redis blacklisting, OAuth2 (Google/GitHub) |
-| 🛡️ Authorization | Role-based access control (Admin/User) |
-| 🌐 API Gateway | NGINX reverse proxy with routing |
-| 📨 Message Queue | RabbitMQ for service communication |
-| 📡 Event Streaming | Apache Kafka for audit logs |
-| ⚡ Caching | Redis for token blacklist & rate limiting |
-| 🗄️ Database | PostgreSQL (Neon cloud) + MongoDB |
-| ☁️ File Storage | Cloudinary for avatars |
-| 🚀 CI/CD | GitHub Actions + Docker + Render |
-| 🧩 Monorepo | Nx for build orchestration |
+| Feature                | ✅ Implementation                                                   |
+| ---------------------- | ------------------------------------------------------------------- |
+| 🔐 Authentication      | JWT with Redis blacklisting, OAuth2 (Google/GitHub)                 |
+| 🛡️ Authorization       | Role-based access control (Admin/User)                              |
+| 🌐 API Gateway         | NGINX reverse proxy with routing                                    |
+| � Outbox Pattern       | Transactional persistence and HTTP polling for downstream events    |
+| 🔄 Service Integration | API-based outbox pull between auth-service and notification-service |
+| ⚡ Caching             | Redis for token blacklist, rate limiting, and idempotency           |
+| 🗄️ Database            | PostgreSQL for auth and outbox persistence                          |
+| ☁️ File Storage        | Cloudinary for avatars                                              |
+| 🚀 CI/CD               | GitHub Actions + Docker + Render                                    |
+| 🧩 Monorepo            | Nx for build orchestration                                          |
 
 ---
 
@@ -271,13 +230,13 @@ docker exec portfolio-redis redis-cli ping
 
 ## 🧱 Infrastructure Services
 
-| Service | Port | Credentials | Purpose |
-|----------|------|-------------|----------|
-| 🐘 PostgreSQL | 5432 | postgres/postgres | Primary database |
-| ⚡ Redis | 6379 | - | Cache & blacklist |
-| 🐇 RabbitMQ | 5672, 15672 | guest/guest | Message broker |
-| 📡 Kafka | 9092 | - | Event streaming |
-| 🌐 API Gateway | 80 | - | Reverse proxy |
+| Service        | Port        | Credentials       | Purpose           |
+| -------------- | ----------- | ----------------- | ----------------- |
+| 🐘 PostgreSQL  | 5432        | postgres/postgres | Primary database  |
+| ⚡ Redis       | 6379        | -                 | Cache & blacklist |
+| 🐇 RabbitMQ    | 5672, 15672 | guest/guest       | Message broker    |
+| 📡 Kafka       | 9092        | -                 | Event streaming   |
+| 🌐 API Gateway | 80          | -                 | Reverse proxy     |
 
 ---
 
@@ -303,10 +262,10 @@ docker-compose down -v
 
 ## 🚀 GitHub Actions Workflows
 
-| Workflow | Trigger | Actions |
-|----------|----------|----------|
+| Workflow                  | Trigger                             | Actions                                     |
+| ------------------------- | ----------------------------------- | ------------------------------------------- |
 | `deploy-auth-service.yml` | Changes in `services/auth-service/` | Build, test, push to GHCR, deploy to Render |
-| `deploy-api-gateway.yml` | Changes in `api-gateway/` | Build, push to GHCR, deploy to Render |
+| `deploy-api-gateway.yml`  | Changes in `api-gateway/`           | Build, push to GHCR, deploy to Render       |
 
 ---
 
@@ -354,19 +313,19 @@ Production 🚀
 
 ## 🌍 OAuth2 Providers
 
-| Provider | Endpoint | Status |
-|----------|-----------|---------|
-| 🟢 Google | `/api/v1/auth/google/login` | ✅ |
-| ⚫ GitHub | `/api/v1/auth/github/login` | ✅ |
+| Provider  | Endpoint                    | Status |
+| --------- | --------------------------- | ------ |
+| 🟢 Google | `/api/v1/auth/google/login` | ✅     |
+| ⚫ GitHub | `/api/v1/auth/github/login` | ✅     |
 
 ---
 
 ## 🗑️ Account Deletion
 
-| Type | Reversible | Avatar Deleted |
-|------|------------|----------------|
-| 🟡 Soft Delete | ✅ (30 days) | ❌ |
-| 🔴 Hard Delete | ❌ | ✅ |
+| Type           | Reversible   | Avatar Deleted |
+| -------------- | ------------ | -------------- |
+| 🟡 Soft Delete | ✅ (30 days) | ❌             |
+| 🔴 Hard Delete | ❌           | ✅             |
 
 ---
 
@@ -433,15 +392,15 @@ await OutboxHelper.AddToOutboxAsync(
 
 ## 🌐 Routes Configuration
 
-| Path | Upstream | Purpose |
-|------|-----------|----------|
-| `/api/v1/auth/*` | `auth-service:8080` | Authentication |
-| `/api/v1/admins/*` | `auth-service:8080` | Admin management |
-| `/api/v1/blog/*` | `blog-service:3000` | Blog (future) |
-| `/api/v1/ai/*` | `ai-service:8000` | AI (future) |
-| `/api/v1/core/*` | `core-info-service:8080` | Core (future) |
-| `/swagger` | `auth-service:8080/swagger` | API docs |
-| `/health` | - | Gateway health |
+| Path               | Upstream                    | Purpose          |
+| ------------------ | --------------------------- | ---------------- |
+| `/api/v1/auth/*`   | `auth-service:8080`         | Authentication   |
+| `/api/v1/admins/*` | `auth-service:8080`         | Admin management |
+| `/api/v1/blog/*`   | `blog-service:3000`         | Blog (future)    |
+| `/api/v1/ai/*`     | `ai-service:8000`           | AI (future)      |
+| `/api/v1/core/*`   | `core-info-service:8080`    | Core (future)    |
+| `/swagger`         | `auth-service:8080/swagger` | API docs         |
+| `/health`          | -                           | Gateway health   |
 
 ---
 
@@ -464,14 +423,14 @@ open http://localhost/swagger
 
 ## 📌 Required Variables
 
-| Variable | Purpose | Example |
-|----------|----------|----------|
-| `DATABASE_URL` | Neon PostgreSQL connection | `postgresql://...` |
-| `JWT_SECRET` | Token signing (min 32 chars) | `your-secret-key` |
-| `ADMIN_MASTER_KEY` | Admin registration key | `SUPER_SECRET_KEY` |
-| `CLOUDINARY_CLOUD_NAME` | Image upload | `debbpghel` |
-| `GOOGLE_CLIENT_ID` | Google OAuth | `xxx.apps.googleusercontent.com` |
-| `GITHUB_CLIENT_ID` | GitHub OAuth | `Iv1.xxx` |
+| Variable                | Purpose                      | Example                          |
+| ----------------------- | ---------------------------- | -------------------------------- |
+| `DATABASE_URL`          | Neon PostgreSQL connection   | `postgresql://...`               |
+| `JWT_SECRET`            | Token signing (min 32 chars) | `your-secret-key`                |
+| `ADMIN_MASTER_KEY`      | Admin registration key       | `SUPER_SECRET_KEY`               |
+| `CLOUDINARY_CLOUD_NAME` | Image upload                 | `debbpghel`                      |
+| `GOOGLE_CLIENT_ID`      | Google OAuth                 | `xxx.apps.googleusercontent.com` |
+| `GITHUB_CLIENT_ID`      | GitHub OAuth                 | `Iv1.xxx`                        |
 
 ---
 
@@ -493,30 +452,31 @@ ADMIN_MASTER_KEY=SUPER_SECRET_ADMIN_KEY_2024
 
 # 📊 Service Status
 
-| Service | Language | Port | Database | Status |
-|----------|-----------|------|-----------|---------|
-| 🔐 Auth Service | C# .NET 9 | 5000 | PostgreSQL | ✅ Complete |
-| 🌐 API Gateway | NGINX | 80 | - | ✅ Complete |
-| 📝 Blog Service | Ruby on Rails | 3000 | MongoDB | ⏳ Planned |
-| 🤖 AI Service | FastAPI | 8000 | PostgreSQL | ⏳ Planned |
-| ⚡ Core Service | Go Gin | 8080 | PostgreSQL | ⏳ Planned |
+| Service         | Language      | Port | Database   | Status      |
+| --------------- | ------------- | ---- | ---------- | ----------- |
+| 🔐 Auth Service | C# .NET 9     | 5000 | PostgreSQL | ✅ Complete |
+| 🌐 API Gateway  | NGINX         | 80   | -          | ✅ Complete |
+| 📝 Blog Service | Ruby on Rails | 3000 | MongoDB    | ⏳ Planned  |
+| 🤖 AI Service   | FastAPI       | 8000 | PostgreSQL | ⏳ Planned  |
+| ⚡ Core Service | Go Gin        | 8080 | PostgreSQL | ⏳ Planned  |
 
 ---
 
 # ✅ Completed Endpoints
 
-| Category | Count | Details |
-|----------|------|----------|
-| ❤️ Health | 4 | `/health`, `/ping`, `/db`, `/ready` |
-| 🔐 Admin Auth | 11 | Register, login, logout, profile, avatar, password |
-| 🌍 Social Auth | 9 | Google/GitHub login, profile, avatar, delete |
-| 👨‍💼 Admin Management | 5 | Block, unblock, delete, list social users |
-| 📦 Outbox | 3 | Pending, process, cleanup |
-| 🎯 Total | **32** | All working ✅ |
+| Category            | Count  | Details                                            |
+| ------------------- | ------ | -------------------------------------------------- |
+| ❤️ Health           | 4      | `/health`, `/ping`, `/db`, `/ready`                |
+| 🔐 Admin Auth       | 11     | Register, login, logout, profile, avatar, password |
+| 🌍 Social Auth      | 9      | Google/GitHub login, profile, avatar, delete       |
+| 👨‍💼 Admin Management | 5      | Block, unblock, delete, list social users          |
+| 📦 Outbox           | 3      | Pending, process, cleanup                          |
+| 🎯 Total            | **32** | All working ✅                                     |
 
 ---
 
 <div align="center">
 
 # ⬆ Back to Top
+
 </div>

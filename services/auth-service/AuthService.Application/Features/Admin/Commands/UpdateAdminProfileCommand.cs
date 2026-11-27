@@ -1,3 +1,6 @@
+
+// File: services/auth-service/AuthService.Application/Features/Admin/Commands/UpdateAdminProfileCommand.cs
+
 using MediatR;
 using AuthService.Application.DTOs.Responses;
 

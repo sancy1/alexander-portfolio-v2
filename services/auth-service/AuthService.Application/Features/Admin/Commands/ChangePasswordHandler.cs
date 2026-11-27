@@ -188,12 +188,11 @@ public sealed class ChangePasswordHandler : IRequestHandler<ChangePasswordComman
                 severity = "Medium" 
             };
 
-            // Log failed password change attempt to Kafka only (security audit log)
+            // 📬 Single Outbox Entry: Event will be polled by notification-service
             await OutboxHelper.AddToOutboxAsync(
                 _outboxRepository,
                 eventType: "security.failed_password_change",
                 routingKey: "security.failed_password_change",
-                broker: "kafka",
                 payload: auditPayload,
                 userId: admin.Id.ToString(),
                 userType: "admin");
@@ -218,27 +217,16 @@ public sealed class ChangePasswordHandler : IRequestHandler<ChangePasswordComman
             severity = "Medium"
         };
 
-        // 📬 Post Office: Broadcast real-time notifications to invalidate active sessions/tokens
+        // 📬 Single Outbox Entry: Event will be polled by notification-service
         await OutboxHelper.AddToOutboxAsync(
             _outboxRepository,
-            eventType: "admin.password.changed", // Standardized to match requested dot notation contract
+            eventType: "admin.password.changed",
             routingKey: "admin.password.changed",
-            broker: "rabbitmq",
             payload: passwordChangePayload,
             userId: admin.Id.ToString(),
             userType: "admin");
 
-        // 🗄️ Big Archive: Log the successful security mutation permanently to disk
-        await OutboxHelper.AddToOutboxAsync(
-            _outboxRepository,
-            eventType: "auth-events", // 🧠 Architecture Sync: Aligned with standard auth timeline topic name
-            routingKey: "admin.password.changed",
-            broker: "kafka",
-            payload: passwordChangePayload,
-            userId: admin.Id.ToString(),
-            userType: "admin");
-
-        // 🏗️ Admin updates and both outbox lines commit in one singular PostgreSQL transaction block
+        // 🏗️ Admin updates and outbox commit in one singular PostgreSQL transaction block
         await _unitOfWork.SaveChangesAsync(cancellationToken);
 
         return true;

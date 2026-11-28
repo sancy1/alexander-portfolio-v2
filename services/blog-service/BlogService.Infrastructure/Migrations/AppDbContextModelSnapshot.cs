@@ -525,6 +525,10 @@ namespace BlogService.Infrastructure.Migrations
                         .HasColumnType("text")
                         .HasColumnName("body_markdown");
 
+                    b.Property<string>("BodyText")
+                        .HasColumnType("text")
+                        .HasColumnName("body_text");
+
                     b.Property<int>("BookmarkCount")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("integer")
@@ -655,6 +659,13 @@ namespace BlogService.Infrastructure.Migrations
                         .HasColumnType("timestamptz")
                         .HasColumnName("updated_at");
 
+                    b.Property<int>("Version")
+                        .IsConcurrencyToken()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(1)
+                        .HasColumnName("version");
+
                     b.Property<long>("ViewCount")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("bigint")
@@ -739,6 +750,79 @@ namespace BlogService.Infrastructure.Migrations
                         .HasDatabaseName("ix_post_tags_tag_post");
 
                     b.ToTable("post_tags", "blog");
+                });
+
+            modelBuilder.Entity("BlogService.Domain.Entities.PostVersion", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("id")
+                        .HasDefaultValueSql("gen_random_uuid()");
+
+                    b.Property<string>("Actor")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("varchar(10)")
+                        .HasDefaultValue("user")
+                        .HasColumnName("actor");
+
+                    b.Property<string>("BodyHtml")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("body_html");
+
+                    b.Property<string>("BodyMarkdown")
+                        .HasColumnType("text")
+                        .HasColumnName("body_markdown");
+
+                    b.Property<string>("ChangeSummary")
+                        .HasColumnType("varchar(500)")
+                        .HasColumnName("change_summary");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamptz")
+                        .HasColumnName("created_at")
+                        .HasDefaultValueSql("now()");
+
+                    b.Property<string>("Excerpt")
+                        .HasColumnType("text")
+                        .HasColumnName("excerpt");
+
+                    b.Property<Guid?>("JobId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("job_id");
+
+                    b.Property<Guid>("PostId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("post_id");
+
+                    b.Property<string>("Title")
+                        .IsRequired()
+                        .HasColumnType("varchar(300)")
+                        .HasColumnName("title");
+
+                    b.Property<int>("VersionNumber")
+                        .HasColumnType("integer")
+                        .HasColumnName("version_number");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("PostId", "CreatedAt")
+                        .IsDescending(false, true)
+                        .HasDatabaseName("ix_post_versions_post_created");
+
+                    b.HasIndex("PostId", "VersionNumber")
+                        .IsUnique()
+                        .HasDatabaseName("ux_post_versions_post_number");
+
+                    b.ToTable("post_versions", "blog", t =>
+                        {
+                            t.HasCheckConstraint("chk_post_versions_actor", "actor IN ('user','ai','system')");
+
+                            t.HasCheckConstraint("chk_post_versions_number", "version_number >= 1");
+                        });
                 });
 
             modelBuilder.Entity("BlogService.Domain.Entities.Tag", b =>
@@ -846,6 +930,17 @@ namespace BlogService.Infrastructure.Migrations
                     b.Navigation("Post");
 
                     b.Navigation("Tag");
+                });
+
+            modelBuilder.Entity("BlogService.Domain.Entities.PostVersion", b =>
+                {
+                    b.HasOne("BlogService.Domain.Entities.Post", "Post")
+                        .WithMany()
+                        .HasForeignKey("PostId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Post");
                 });
 
             modelBuilder.Entity("BlogService.Domain.Entities.Post", b =>

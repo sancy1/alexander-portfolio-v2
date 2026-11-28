@@ -40,6 +40,7 @@ public sealed class PostConfiguration : IEntityTypeConfiguration<Post>
         builder.Property(e => e.BodyHtml).HasColumnName("body_html").HasColumnType("text").IsRequired()
             .HasDefaultValue("");
         builder.Property(e => e.BodyMarkdown).HasColumnName("body_markdown").HasColumnType("text");
+        builder.Property(e => e.BodyText).HasColumnName("body_text").HasColumnType("text");
         builder.Property(e => e.Status).HasColumnName("status").HasColumnType("varchar(20)").IsRequired()
             .HasDefaultValue("draft");
         builder.Property(e => e.Origin).HasColumnName("origin").HasColumnType("varchar(20)").IsRequired()
@@ -75,6 +76,15 @@ public sealed class PostConfiguration : IEntityTypeConfiguration<Post>
         builder.Property(e => e.CreatedAt).HasColumnName("created_at").HasColumnType("timestamptz").IsRequired()
             .HasDefaultValueSql("now()");
         builder.Property(e => e.UpdatedAt).HasColumnName("updated_at").HasColumnType("timestamptz");
+
+        // Optimistic concurrency: app-incremented version column (S08).
+        builder.Property(e => e.Version)
+            .HasColumnName("version")
+            .HasColumnType("integer")
+            .IsRequired()
+            .HasDefaultValue(1)
+            .IsConcurrencyToken();
+
         builder.Property(e => e.IsDeleted).HasColumnName("is_deleted").HasColumnType("boolean").IsRequired()
             .HasDefaultValue(false);
         builder.Property(e => e.DeletedAt).HasColumnName("deleted_at").HasColumnType("timestamptz");

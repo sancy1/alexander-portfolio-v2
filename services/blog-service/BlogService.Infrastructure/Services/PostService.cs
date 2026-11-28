@@ -5,6 +5,7 @@
 // spec:     BLOG_SCHEMA_MERGED.md 4.3; plan S07 items 3-5.
 
 using System.Text.RegularExpressions;
+using BlogService.Application.Interfaces;
 using BlogService.Application.Interfaces.Messaging;
 using BlogService.Domain.Entities;
 using BlogService.Domain.Services;
@@ -26,18 +27,23 @@ public sealed record PostMutationResult(Post Post, string EventType);
 public sealed class PostService
 {
     private static readonly Regex SlugInvalidChars = new("[^a-z0-9]+", RegexOptions.Compiled);
-    private static readonly Regex HtmlTags = new("<[^>]+>", RegexOptions.Compiled);
     private const int SlugMaxLength = 350;
     private const int WordsPerMinute = 200;
 
     private readonly AppDbContext _db;
     private readonly IOutboxEmitter _outbox;
+    private readonly IContentSanitizer _sanitizer;
     private readonly ILogger<PostService> _logger;
 
-    public PostService(AppDbContext db, IOutboxEmitter outbox, ILogger<PostService> logger)
+    public PostService(
+        AppDbContext db,
+        IOutboxEmitter outbox,
+        IContentSanitizer sanitizer,
+        ILogger<PostService> logger)
     {
         _db = db;
         _outbox = outbox;
+        _sanitizer = sanitizer;
         _logger = logger;
     }
 
@@ -51,7 +57,7 @@ public sealed class PostService
             AuthorId = authorId,
             Title = title.Trim(),
             Excerpt = excerpt,
-            BodyHtml = bodyHtml ?? string.Empty,
+            BodyHtml = _sanitizer.SanitizeHtml(bodyHtml),
             BodyMarkdown = bodyMarkdown,
             CategoryId = categoryId,
             Status = PostStatus.Draft,
@@ -65,6 +71,7 @@ public sealed class PostService
         {
             _db.Posts.Add(post);
             await _db.SaveChangesAsync(ct);
+            await SnapshotVersionAsync(post, "user", "Initial draft", null, ct);
             await _outbox.EmitAsync(
                 authorId, "user", "blog.post.created", "blog.post.created",
                 new { postId = post.Id, authorId, title = post.Title, slug = post.Slug, status = post.Status },
@@ -95,7 +102,7 @@ public sealed class PostService
             slugChanged = true;
         }
         if (excerpt is not null) post.Excerpt = excerpt;
-        if (bodyHtml is not null) post.BodyHtml = bodyHtml;
+        if (bodyHtml is not null) post.BodyHtml = _sanitizer.SanitizeHtml(bodyHtml);
         if (bodyMarkdown is not null) post.BodyMarkdown = bodyMarkdown;
         if (categoryId is not null) post.CategoryId = categoryId;
         if (metaTitle is not null) post.MetaTitle = metaTitle;
@@ -108,10 +115,12 @@ public sealed class PostService
             post.Slug = await GenerateUniqueSlugAsync(post.Title, post.Id, ct);
         }
         post.UpdatedAt = DateTime.UtcNow;
+        post.Version += 1;
 
         await _db.Database.ExecuteInResilientTransactionAsync(async () =>
         {
             await _db.SaveChangesAsync(ct);
+            await SnapshotVersionAsync(post, "user", "Update", null, ct);
             await _outbox.EmitAsync(
                 post.AuthorId, "user", "blog.post.updated", "blog.post.updated",
                 new { postId = post.Id, authorId = post.AuthorId, title = post.Title, slug = post.Slug, status = post.Status },
@@ -134,6 +143,7 @@ public sealed class PostService
         post.DeletedReason = reason;
         post.PermanentDeleteAt = DateTime.UtcNow.AddDays(30); // retention job horizon
         post.UpdatedAt = DateTime.UtcNow;
+        post.Version += 1;
 
         await _db.Database.ExecuteInResilientTransactionAsync(async () =>
         {
@@ -179,6 +189,7 @@ public sealed class PostService
             // unpublish keeps published_at for history
         }
         post.UpdatedAt = DateTime.UtcNow;
+        post.Version += 1;
 
         await _db.Database.ExecuteInResilientTransactionAsync(async () =>
         {
@@ -218,12 +229,82 @@ public sealed class PostService
 
     // ---- helpers ----
 
-    private static void ApplyComputedFields(Post post)
+    private void ApplyComputedFields(Post post)
     {
-        var text = HtmlTags.Replace(post.BodyHtml ?? string.Empty, " ");
-        var words = text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Length;
+        post.BodyText = _sanitizer.ExtractText(post.BodyHtml);
+        var words = (post.BodyText ?? string.Empty)
+            .Split(' ', StringSplitOptions.RemoveEmptyEntries).Length;
         post.WordCount = words;
         post.ReadMinutes = Math.Max(1, (int)Math.Ceiling(words / (double)WordsPerMinute));
+    }
+
+    /// <summary>Append an immutable snapshot of the post's editable content (S08).</summary>
+    private async Task SnapshotVersionAsync(Post post, string actor, string? changeSummary, Guid? jobId, CancellationToken ct)
+    {
+        var nextNumber = await _db.PostVersions
+            .Where(v => v.PostId == post.Id)
+            .MaxAsync(v => (int?)v.VersionNumber, ct) ?? 0;
+
+        _db.PostVersions.Add(new PostVersion
+        {
+            PostId = post.Id,
+            VersionNumber = nextNumber + 1,
+            Title = post.Title,
+            BodyHtml = post.BodyHtml,
+            BodyMarkdown = post.BodyMarkdown,
+            Excerpt = post.Excerpt,
+            Actor = actor,
+            ChangeSummary = changeSummary,
+            JobId = jobId,
+            CreatedAt = DateTime.UtcNow
+        });
+    }
+
+    /// <summary>List version snapshots for a post (owner/admin).</summary>
+    public async Task<IReadOnlyList<PostVersion>> ListVersionsAsync(Guid postId, CancellationToken ct = default)
+        => await _db.PostVersions.AsNoTracking()
+            .Where(v => v.PostId == postId)
+            .OrderByDescending(v => v.VersionNumber)
+            .ToListAsync(ct);
+
+    /// <summary>
+    /// Restore a post's content from a version snapshot. The current state is
+    /// itself snapshotted first so restore is reversible. Returns null when the
+    /// post or version does not exist.
+    /// </summary>
+    public async Task<Post?> RestoreVersionAsync(
+        Guid postId, int versionNumber, Guid authorId, bool isAdmin, CancellationToken ct = default)
+    {
+        var post = await _db.Posts.FirstOrDefaultAsync(p => p.Id == postId && !p.IsDeleted, ct);
+        if (post is null) return null;
+        if (post.AuthorId != authorId && !isAdmin) return null;
+
+        var version = await _db.PostVersions
+            .FirstOrDefaultAsync(v => v.PostId == postId && v.VersionNumber == versionNumber, ct);
+        if (version is null) return null;
+
+        await _db.Database.ExecuteInResilientTransactionAsync(async () =>
+        {
+            // Snapshot current state before overwriting — restore stays reversible.
+            await SnapshotVersionAsync(post, "user", $"Pre-restore snapshot before v{versionNumber}", null, ct);
+
+            post.Title = version.Title;
+            post.BodyHtml = version.BodyHtml;
+            post.BodyMarkdown = version.BodyMarkdown;
+            post.Excerpt = version.Excerpt;
+            ApplyComputedFields(post);
+            post.UpdatedAt = DateTime.UtcNow;
+        post.Version += 1;
+
+            await _db.SaveChangesAsync(ct);
+            await _outbox.EmitAsync(
+                post.AuthorId, "user", "blog.post.updated", "blog.post.updated",
+                new { postId = post.Id, authorId = post.AuthorId, title = post.Title, slug = post.Slug, status = post.Status, restoredFromVersion = versionNumber },
+                ct: ct);
+            await _db.SaveChangesAsync(ct);
+        }, ct);
+
+        return post;
     }
 
     private async Task<string> GenerateUniqueSlugAsync(string title, Guid postId, CancellationToken ct)

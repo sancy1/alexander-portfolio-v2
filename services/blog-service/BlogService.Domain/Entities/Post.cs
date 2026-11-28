@@ -30,6 +30,9 @@ public sealed class Post
     /// <summary>Source markdown for editor round-trip.</summary>
     public string? BodyMarkdown { get; set; }
 
+    /// <summary>Plain-text extraction of body_html — search index + previews (S08).</summary>
+    public string? BodyText { get; set; }
+
     /// <summary>draft | scheduled | published | archived.</summary>
     public string Status { get; set; } = PostStatus.Draft;
 
@@ -69,6 +72,13 @@ public sealed class Post
 
     public DateTime CreatedAt { get; set; }
     public DateTime? UpdatedAt { get; set; }
+
+    /// <summary>
+    /// Optimistic concurrency token (S08). Incremented on every mutation;
+    /// EF includes the original value in the UPDATE WHERE clause, so a
+    /// concurrent edit raises DbUpdateConcurrencyException.
+    /// </summary>
+    public int Version { get; set; } = 1;
 
     // Soft delete (orthogonal to status)
     public bool IsDeleted { get; set; }

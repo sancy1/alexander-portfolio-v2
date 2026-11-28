@@ -177,6 +177,46 @@ public sealed class PostsController : ControllerBase
         }
     }
 
+    /// <summary>List version snapshots for a post (owner/admin).</summary>
+    [HttpGet("{id:guid}/versions")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> ListVersions(Guid id, CancellationToken ct)
+    {
+        var auth = _auth.Current;
+        var post = await _posts.GetByIdAsync(id, ct);
+        if (post is null) return NotFound();
+        if (post.AuthorId != auth.UserId && !auth.IsAdmin)
+        {
+            _securityLog.LogAccessDenied(auth.UserId, auth.DisplayName, "post_versions_denied", $"/api/v1/blog/posts/{id}/versions");
+            return NotFound();
+        }
+
+        var versions = await _posts.ListVersionsAsync(id, ct);
+        return Ok(versions.Select(v => new
+        {
+            v.Id, v.VersionNumber, v.Title, v.Excerpt, v.Actor, v.ChangeSummary, v.JobId, v.CreatedAt
+        }));
+    }
+
+    /// <summary>Restore a post's content from a version snapshot (owner/admin).</summary>
+    [HttpPost("{id:guid}/versions/{versionNumber:int}/restore")]
+    [ProducesResponseType(typeof(PostResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> RestoreVersion(Guid id, int versionNumber, CancellationToken ct)
+    {
+        var auth = _auth.Current;
+        if (!auth.IsAuthenticated) return Unauthorized();
+
+        var post = await _posts.RestoreVersionAsync(id, versionNumber, auth.UserId, auth.IsAdmin, ct);
+        if (post is null)
+        {
+            _securityLog.LogAccessDenied(auth.UserId, auth.DisplayName, "post_restore_denied", $"/api/v1/blog/posts/{id}/versions/{versionNumber}");
+            return NotFound();
+        }
+        return Ok(ToResponse(post));
+    }
+
     private static PostResponse ToResponse(Post p) => new(
         p.Id, p.AuthorId, p.Title, p.Slug, p.Excerpt, p.Status, p.Origin,
         p.CategoryId, p.Category?.Name, p.WordCount, p.ReadMinutes, p.Featured,

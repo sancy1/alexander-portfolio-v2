@@ -74,6 +74,26 @@ public sealed class OutboxController : ControllerBase
     }
 
     /// <summary>
+    /// Known downstream consumers. The consumer identifier is a trust boundary:
+    /// only registered consumers may poll or ack, preventing impersonation and
+    /// suppression of another consumer's event delivery.
+    /// </summary>
+    private static readonly HashSet<string> AllowedConsumers = new(StringComparer.Ordinal)
+    {
+        "notification-service"
+    };
+
+    private const int MaxAckBatchSize = 500;
+    private const int MaxConsumerLength = 100;
+
+    private static bool IsAllowedConsumer(string? consumer)
+    {
+        return !string.IsNullOrWhiteSpace(consumer)
+            && consumer.Length <= MaxConsumerLength
+            && AllowedConsumers.Contains(consumer);
+    }
+
+    /// <summary>
     /// GET /api/v1/outbox/pending?consumer=X&amp;limit=N - returns unprocessed outbox rows for a specific consumer.
     /// </summary>
     [HttpGet("pending")]
@@ -92,6 +112,12 @@ public sealed class OutboxController : ControllerBase
 
         // Cap limit to prevent data dump / DoS
         limit = Math.Clamp(limit, 1, 100);
+
+        if (!IsAllowedConsumer(consumer))
+        {
+            _logger.LogWarning("Rejected outbox poll for unknown consumer {Consumer} from {RemoteIpAddress}", consumer, HttpContext.Connection.RemoteIpAddress);
+            return BadRequest(new { error = "Unknown consumer" });
+        }
 
         // Get messages that haven't been processed by this consumer
         var messages = await _dbContext.OutboxMessages
@@ -134,30 +160,41 @@ public sealed class OutboxController : ControllerBase
             return BadRequest(new { error = "MessageIds cannot be empty" });
         }
 
-        if (string.IsNullOrWhiteSpace(request.Consumer))
+        if (request.MessageIds.Count > MaxAckBatchSize)
         {
-            return BadRequest(new { error = "Consumer cannot be empty" });
+            return BadRequest(new { error = $"MessageIds cannot exceed {MaxAckBatchSize} per request" });
+        }
+
+        if (!IsAllowedConsumer(request.Consumer))
+        {
+            _logger.LogWarning("Rejected outbox ack for unknown consumer {Consumer} from {RemoteIpAddress}", request.Consumer, HttpContext.Connection.RemoteIpAddress);
+            return BadRequest(new { error = "Unknown consumer" });
         }
 
         var now = DateTime.UtcNow;
+
+        // Batch-load all referenced messages in one query (avoids N+1).
+        var messages = await _dbContext.OutboxMessages
+            .Where(m => request.MessageIds.Contains(m.EventId))
+            .ToListAsync(ct);
+        var messageByEventId = messages.ToDictionary(m => m.EventId, m => m);
+
+        var messageIds = messages.Select(m => m.Id).ToList();
+        var existingConsumers = await _dbContext.OutboxMessageConsumers
+            .Where(c => messageIds.Contains(c.OutboxMessageId) && c.ConsumerId == request.Consumer)
+            .ToListAsync(ct);
+        var consumerByMessageId = existingConsumers.ToDictionary(c => c.OutboxMessageId);
+
         var acknowledgedCount = 0;
 
         foreach (var eventId in request.MessageIds)
         {
-            // Find the outbox message by event ID
-            var message = await _dbContext.OutboxMessages
-                .FirstOrDefaultAsync(m => m.EventId == eventId, ct);
-
-            if (message == null)
+            if (!messageByEventId.TryGetValue(eventId, out var message))
             {
                 continue; // Skip non-existent messages
             }
 
-            // Check if consumer tracking already exists
-            var existingConsumer = await _dbContext.OutboxMessageConsumers
-                .FirstOrDefaultAsync(c => c.OutboxMessageId == message.Id && c.ConsumerId == request.Consumer, ct);
-
-            if (existingConsumer != null)
+            if (consumerByMessageId.TryGetValue(message.Id, out var existingConsumer))
             {
                 // Update existing consumer record
                 existingConsumer.ProcessedAt = now;
@@ -174,6 +211,7 @@ public sealed class OutboxController : ControllerBase
                     CreatedAt = now
                 };
                 _dbContext.OutboxMessageConsumers.Add(consumerRecord);
+                consumerByMessageId[message.Id] = consumerRecord;
             }
 
             acknowledgedCount++;
@@ -200,6 +238,11 @@ public sealed class OutboxController : ControllerBase
         {
             _logger.LogWarning("Unauthorized outbox status attempt from {RemoteIpAddress}", HttpContext.Connection.RemoteIpAddress);
             return Unauthorized(new { error = "Invalid or missing API key" });
+        }
+
+        if (!IsAllowedConsumer(consumer))
+        {
+            return BadRequest(new { error = "Unknown consumer" });
         }
 
         var totalMessages = await _dbContext.OutboxMessages.CountAsync(ct);

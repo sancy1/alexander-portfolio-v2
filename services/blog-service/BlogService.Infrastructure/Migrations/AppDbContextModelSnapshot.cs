@@ -123,6 +123,83 @@ namespace BlogService.Infrastructure.Migrations
                         });
                 });
 
+            modelBuilder.Entity("BlogService.Domain.Entities.Category", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("id")
+                        .HasDefaultValueSql("gen_random_uuid()");
+
+                    b.Property<string>("Accent")
+                        .HasColumnType("varchar(120)")
+                        .HasColumnName("accent");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamptz")
+                        .HasColumnName("created_at")
+                        .HasDefaultValueSql("now()");
+
+                    b.Property<string>("Description")
+                        .HasColumnType("text")
+                        .HasColumnName("description");
+
+                    b.Property<string>("Icon")
+                        .HasColumnType("varchar(80)")
+                        .HasColumnName("icon");
+
+                    b.Property<bool>("IsActive")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(true)
+                        .HasColumnName("is_active");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasColumnType("varchar(100)")
+                        .HasColumnName("name");
+
+                    b.Property<int>("PostCount")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0)
+                        .HasColumnName("post_count");
+
+                    b.Property<string>("Slug")
+                        .IsRequired()
+                        .HasColumnType("varchar(120)")
+                        .HasColumnName("slug");
+
+                    b.Property<int>("SortOrder")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0)
+                        .HasColumnName("sort_order");
+
+                    b.Property<DateTime?>("UpdatedAt")
+                        .HasColumnType("timestamptz")
+                        .HasColumnName("updated_at");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Name")
+                        .HasDatabaseName("ix_categories_name");
+
+                    b.HasIndex("Slug")
+                        .IsUnique()
+                        .HasDatabaseName("ux_categories_slug");
+
+                    b.ToTable("categories", "blog", t =>
+                        {
+                            t.HasCheckConstraint("chk_categories_post_count", "post_count >= 0");
+
+                            t.HasCheckConstraint("chk_categories_slug", "slug ~ '^[a-z0-9]+(?:-[a-z0-9]+)*$'");
+
+                            t.HasCheckConstraint("chk_categories_sort_order", "sort_order >= 0");
+                        });
+                });
+
             modelBuilder.Entity("BlogService.Domain.Entities.InboxMessage", b =>
                 {
                     b.Property<Guid>("Id")
@@ -417,6 +494,320 @@ namespace BlogService.Infrastructure.Migrations
                     b.ToTable("outbox_message_consumers", "blog");
                 });
 
+            modelBuilder.Entity("BlogService.Domain.Entities.Post", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("id")
+                        .HasDefaultValueSql("gen_random_uuid()");
+
+                    b.Property<string>("Accent")
+                        .HasColumnType("varchar(120)")
+                        .HasColumnName("accent");
+
+                    b.Property<Guid>("AuthorId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("author_id");
+
+                    b.Property<string>("Badge")
+                        .HasColumnType("varchar(50)")
+                        .HasColumnName("badge");
+
+                    b.Property<string>("BodyHtml")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("text")
+                        .HasDefaultValue("")
+                        .HasColumnName("body_html");
+
+                    b.Property<string>("BodyMarkdown")
+                        .HasColumnType("text")
+                        .HasColumnName("body_markdown");
+
+                    b.Property<int>("BookmarkCount")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0)
+                        .HasColumnName("bookmark_count");
+
+                    b.Property<Guid?>("CategoryId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("category_id");
+
+                    b.Property<int>("CommentCount")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0)
+                        .HasColumnName("comment_count");
+
+                    b.Property<Guid?>("CoverAssetId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("cover_asset_id");
+
+                    b.Property<string>("CoverImageUrl")
+                        .HasColumnType("text")
+                        .HasColumnName("cover_image_url");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamptz")
+                        .HasColumnName("created_at")
+                        .HasDefaultValueSql("now()");
+
+                    b.Property<DateTime?>("DeletedAt")
+                        .HasColumnType("timestamptz")
+                        .HasColumnName("deleted_at");
+
+                    b.Property<string>("DeletedReason")
+                        .HasColumnType("text")
+                        .HasColumnName("deleted_reason");
+
+                    b.Property<int>("DislikeCount")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0)
+                        .HasColumnName("dislike_count");
+
+                    b.Property<string>("Excerpt")
+                        .HasColumnType("text")
+                        .HasColumnName("excerpt");
+
+                    b.Property<bool>("Featured")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false)
+                        .HasColumnName("featured");
+
+                    b.Property<string>("FocusKeyword")
+                        .HasColumnType("varchar(100)")
+                        .HasColumnName("focus_keyword");
+
+                    b.Property<bool>("IsDeleted")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false)
+                        .HasColumnName("is_deleted");
+
+                    b.Property<int>("LikeCount")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0)
+                        .HasColumnName("like_count");
+
+                    b.Property<string>("MetaDescription")
+                        .HasColumnType("varchar(500)")
+                        .HasColumnName("meta_description");
+
+                    b.Property<string>("MetaTitle")
+                        .HasColumnType("varchar(200)")
+                        .HasColumnName("meta_title");
+
+                    b.Property<string>("Origin")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("varchar(20)")
+                        .HasDefaultValue("manual")
+                        .HasColumnName("origin");
+
+                    b.Property<DateTime?>("PermanentDeleteAt")
+                        .HasColumnType("timestamptz")
+                        .HasColumnName("permanent_delete_at");
+
+                    b.Property<DateTime?>("PublishedAt")
+                        .HasColumnType("timestamptz")
+                        .HasColumnName("published_at");
+
+                    b.Property<int>("ReadMinutes")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(1)
+                        .HasColumnName("read_minutes");
+
+                    b.Property<DateTime?>("ScheduledAt")
+                        .HasColumnType("timestamptz")
+                        .HasColumnName("scheduled_at");
+
+                    b.Property<int>("ShareCount")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0)
+                        .HasColumnName("share_count");
+
+                    b.Property<string>("Slug")
+                        .IsRequired()
+                        .HasColumnType("varchar(350)")
+                        .HasColumnName("slug");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("varchar(20)")
+                        .HasDefaultValue("draft")
+                        .HasColumnName("status");
+
+                    b.Property<string>("Title")
+                        .IsRequired()
+                        .HasColumnType("varchar(300)")
+                        .HasColumnName("title");
+
+                    b.Property<DateTime?>("UpdatedAt")
+                        .HasColumnType("timestamptz")
+                        .HasColumnName("updated_at");
+
+                    b.Property<long>("ViewCount")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint")
+                        .HasDefaultValue(0L)
+                        .HasColumnName("view_count");
+
+                    b.Property<int>("WordCount")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0)
+                        .HasColumnName("word_count");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("AuthorId")
+                        .HasDatabaseName("ix_posts_author")
+                        .HasFilter("is_deleted = false");
+
+                    b.HasIndex("Origin")
+                        .HasDatabaseName("ix_posts_origin");
+
+                    b.HasIndex("ScheduledAt")
+                        .HasDatabaseName("ix_posts_scheduled")
+                        .HasFilter("status = 'scheduled' AND is_deleted = false");
+
+                    b.HasIndex("Slug")
+                        .IsUnique()
+                        .HasDatabaseName("ux_posts_slug")
+                        .HasFilter("is_deleted = false");
+
+                    b.HasIndex("AuthorId", "Title")
+                        .IsUnique()
+                        .HasDatabaseName("ux_posts_author_title")
+                        .HasFilter("is_deleted = false");
+
+                    b.HasIndex("CategoryId", "PublishedAt")
+                        .IsDescending(false, true)
+                        .HasDatabaseName("ix_posts_category_feed")
+                        .HasFilter("status = 'published' AND is_deleted = false");
+
+                    b.HasIndex("Featured", "PublishedAt")
+                        .IsDescending(false, true)
+                        .HasDatabaseName("ix_posts_featured")
+                        .HasFilter("featured AND status = 'published' AND is_deleted = false");
+
+                    b.HasIndex("Status", "PublishedAt")
+                        .IsDescending(false, true)
+                        .HasDatabaseName("ix_posts_feed")
+                        .HasFilter("is_deleted = false");
+
+                    b.ToTable("posts", "blog", t =>
+                        {
+                            t.HasCheckConstraint("chk_posts_counters", "view_count >= 0 AND like_count >= 0 AND dislike_count >= 0 AND comment_count >= 0 AND share_count >= 0 AND bookmark_count >= 0");
+
+                            t.HasCheckConstraint("chk_posts_featured", "featured = false OR status = 'published'");
+
+                            t.HasCheckConstraint("chk_posts_origin", "origin IN ('manual','ai_assisted','autonomous','imported')");
+
+                            t.HasCheckConstraint("chk_posts_read_minutes", "read_minutes >= 1");
+
+                            t.HasCheckConstraint("chk_posts_scheduled_at", "scheduled_at IS NULL OR status = 'scheduled' OR published_at IS NOT NULL");
+
+                            t.HasCheckConstraint("chk_posts_status", "status IN ('draft','scheduled','published','archived')");
+
+                            t.HasCheckConstraint("chk_posts_word_count", "word_count >= 0");
+                        });
+                });
+
+            modelBuilder.Entity("BlogService.Domain.Entities.PostTag", b =>
+                {
+                    b.Property<Guid>("PostId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("post_id");
+
+                    b.Property<Guid>("TagId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("tag_id");
+
+                    b.HasKey("PostId", "TagId");
+
+                    b.HasIndex("TagId", "PostId")
+                        .HasDatabaseName("ix_post_tags_tag_post");
+
+                    b.ToTable("post_tags", "blog");
+                });
+
+            modelBuilder.Entity("BlogService.Domain.Entities.Tag", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("id")
+                        .HasDefaultValueSql("gen_random_uuid()");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamptz")
+                        .HasColumnName("created_at")
+                        .HasDefaultValueSql("now()");
+
+                    b.Property<string>("Description")
+                        .HasColumnType("varchar(300)")
+                        .HasColumnName("description");
+
+                    b.Property<bool>("IsActive")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(true)
+                        .HasColumnName("is_active");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasColumnType("varchar(80)")
+                        .HasColumnName("name");
+
+                    b.Property<string>("NormalizedName")
+                        .IsRequired()
+                        .HasColumnType("varchar(80)")
+                        .HasColumnName("normalized_name");
+
+                    b.Property<int>("PostCount")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0)
+                        .HasColumnName("post_count");
+
+                    b.Property<string>("Slug")
+                        .IsRequired()
+                        .HasColumnType("varchar(100)")
+                        .HasColumnName("slug");
+
+                    b.Property<DateTime?>("UpdatedAt")
+                        .HasColumnType("timestamptz")
+                        .HasColumnName("updated_at");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("NormalizedName")
+                        .IsUnique()
+                        .HasDatabaseName("ux_tags_normalized_name");
+
+                    b.HasIndex("Slug")
+                        .IsUnique()
+                        .HasDatabaseName("ux_tags_slug");
+
+                    b.ToTable("tags", "blog", t =>
+                        {
+                            t.HasCheckConstraint("chk_tags_post_count", "post_count >= 0");
+
+                            t.HasCheckConstraint("chk_tags_slug", "slug ~ '^[a-z0-9]+(?:-[a-z0-9]+)*$'");
+                        });
+                });
+
             modelBuilder.Entity("BlogService.Domain.Entities.OutboxMessageConsumer", b =>
                 {
                     b.HasOne("BlogService.Domain.Entities.OutboxMessage", "OutboxMessage")
@@ -426,6 +817,40 @@ namespace BlogService.Infrastructure.Migrations
                         .IsRequired();
 
                     b.Navigation("OutboxMessage");
+                });
+
+            modelBuilder.Entity("BlogService.Domain.Entities.Post", b =>
+                {
+                    b.HasOne("BlogService.Domain.Entities.Category", "Category")
+                        .WithMany()
+                        .HasForeignKey("CategoryId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.Navigation("Category");
+                });
+
+            modelBuilder.Entity("BlogService.Domain.Entities.PostTag", b =>
+                {
+                    b.HasOne("BlogService.Domain.Entities.Post", "Post")
+                        .WithMany("PostTags")
+                        .HasForeignKey("PostId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("BlogService.Domain.Entities.Tag", "Tag")
+                        .WithMany()
+                        .HasForeignKey("TagId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Post");
+
+                    b.Navigation("Tag");
+                });
+
+            modelBuilder.Entity("BlogService.Domain.Entities.Post", b =>
+                {
+                    b.Navigation("PostTags");
                 });
 #pragma warning restore 612, 618
         }

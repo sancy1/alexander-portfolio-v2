@@ -5,9 +5,11 @@
 
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using BlogService.Application.Interfaces.Messaging;
 using BlogService.Domain.Entities;
 using BlogService.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Distributed;
 using Microsoft.Extensions.Logging;
 
 namespace BlogService.Infrastructure.Services;
@@ -30,12 +32,20 @@ public sealed class MemberSyncService
 
     private readonly AppDbContext _db;
     private readonly ILogger<MemberSyncService> _logger;
+    private readonly IDistributedCache _cache;
+    private readonly IOutboxEmitter _outbox;
 
     /// <summary>Creates the sync service.</summary>
-    public MemberSyncService(AppDbContext db, ILogger<MemberSyncService> logger)
+    public MemberSyncService(
+        AppDbContext db,
+        ILogger<MemberSyncService> logger,
+        IDistributedCache cache,
+        IOutboxEmitter outbox)
     {
         _db = db;
         _logger = logger;
+        _cache = cache;
+        _outbox = outbox;
     }
 
     /// <summary>Upsert on register/login/profile-update. Sets status=active.</summary>
@@ -116,6 +126,7 @@ public sealed class MemberSyncService
             }
         }
 
+        var wasDeleted = member.Status == MemberStatus.Deleted;
         member.Status = status;
         member.SyncedAt = DateTime.UtcNow;
         member.UpdatedAt = isNew ? null : DateTime.UtcNow;
@@ -128,7 +139,39 @@ public sealed class MemberSyncService
             _db.BlogMembers.Add(member);
         }
 
+        // Terminal transition only: emit blog.author.deleted once. Replays of the
+        // same inbox event are deduped upstream; a retry after partial failure sees
+        // wasDeleted=true and does not re-emit.
+        if (status == MemberStatus.Deleted && !wasDeleted)
+        {
+            await _outbox.EmitAsync(
+                member.Id,
+                "user",
+                "blog.author.deleted",
+                "blog.author.deleted",
+                new
+                {
+                    authorId = member.Id,
+                    username = member.Username,
+                    displayName = member.DisplayName,
+                    deletedAt = DateTime.UtcNow
+                },
+                ct: ct);
+        }
+
         await _db.SaveChangesAsync(ct);
+
+        // Invalidate the cached public author profile on every sync — profile
+        // fields may have changed (S05 contract: blog:author:{userId}:profile).
+        try
+        {
+            await _cache.RemoveAsync($"blog:author:{member.Id}:profile", ct);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Failed to invalidate author profile cache for {UserId}", member.Id);
+        }
+
         _logger.LogInformation(
             "Member {Action} for user {UserId} (status={Status}, username={Username})",
             isNew ? "created" : "updated", member.Id, member.Status, member.Username);

@@ -247,6 +247,7 @@ builder.Services.AddScoped<BlogService.Application.Interfaces.Messaging.IInboxPr
 builder.Services.AddScoped<BlogService.Application.Interfaces.Events.IEventHandlerRegistry,
                            BlogService.Infrastructure.Events.EventHandlerRegistry>();
 builder.Services.AddScoped<BlogService.Infrastructure.Services.MemberSyncService>();
+builder.Services.AddScoped<BlogService.Infrastructure.Services.PostService>();
 builder.Services.AddScoped<BlogService.Application.Interfaces.Events.IEventHandler,
                            BlogService.Infrastructure.Events.Handlers.SocialUserRegisteredHandler>();
 builder.Services.AddScoped<BlogService.Application.Interfaces.Events.IEventHandler,

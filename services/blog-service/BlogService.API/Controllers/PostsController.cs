@@ -1,0 +1,184 @@
+// File: BlogService.API/Controllers/PostsController.cs
+// layer:    API / Controllers
+// purpose:  Draft CRUD + status transitions for blog posts (S07).
+//           Owner-only writes; author id always comes from the JWT, never the body.
+
+using BlogService.API.DTOs;
+using BlogService.Application.Interfaces;
+using BlogService.Domain.Entities;
+using BlogService.Domain.Services;
+using BlogService.Infrastructure.Services;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+
+namespace BlogService.API.Controllers;
+
+/// <summary>
+/// Post management endpoints. All writes require an authenticated user
+/// (UserOrAdmin policy); ownership is enforced in PostService against
+/// IAuthContext.UserId — admins may act on any post.
+/// </summary>
+[ApiController]
+[Route("api/v1/blog/posts")]
+[Authorize(Policy = "UserOrAdmin")]
+[Produces("application/json")]
+public sealed class PostsController : ControllerBase
+{
+    private readonly PostService _posts;
+    private readonly IAuthContext _auth;
+    private readonly ISecurityEventLogger _securityLog;
+    private readonly ILogger<PostsController> _logger;
+
+    public PostsController(
+        PostService posts,
+        IAuthContext auth,
+        ISecurityEventLogger securityLog,
+        ILogger<PostsController> logger)
+    {
+        _posts = posts;
+        _auth = auth;
+        _securityLog = securityLog;
+        _logger = logger;
+    }
+
+    /// <summary>Create a draft post.</summary>
+    [HttpPost]
+    [ProducesResponseType(typeof(PostResponse), StatusCodes.Status201Created)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    public async Task<IActionResult> Create([FromBody] CreatePostRequest request, CancellationToken ct)
+    {
+        var auth = _auth.Current;
+        if (!auth.IsAuthenticated) return Unauthorized();
+
+        try
+        {
+            var post = await _posts.CreateDraftAsync(
+                auth.UserId, request.Title, request.Excerpt, request.BodyHtml,
+                request.BodyMarkdown, request.CategoryId, ct);
+            return CreatedAtAction(nameof(GetById), new { id = post.Id }, ToResponse(post));
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to create post for user {UserId}", auth.UserId);
+            return StatusCode(500, new { error = "Failed to create post" });
+        }
+    }
+
+    /// <summary>List the caller's own posts (all statuses, non-deleted).</summary>
+    [HttpGet("mine")]
+    [ProducesResponseType(typeof(IEnumerable<PostResponse>), StatusCodes.Status200OK)]
+    public async Task<IActionResult> ListMine([FromQuery] int limit = 50, CancellationToken ct = default)
+    {
+        var auth = _auth.Current;
+        if (!auth.IsAuthenticated) return Unauthorized();
+
+        var posts = await _posts.ListByAuthorAsync(auth.UserId, limit, ct);
+        return Ok(posts.Select(ToResponse));
+    }
+
+    /// <summary>Get a single post by id (owner or admin; public reads arrive in S09).</summary>
+    [HttpGet("{id:guid}")]
+    [ProducesResponseType(typeof(PostResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> GetById(Guid id, CancellationToken ct)
+    {
+        var auth = _auth.Current;
+        var post = await _posts.GetByIdAsync(id, ct);
+        if (post is null) return NotFound();
+
+        // Drafts/scheduled/archived are owner-only until S09 adds public reads.
+        if (post.Status != PostStatus.Published
+            && post.AuthorId != auth.UserId
+            && !auth.IsAdmin)
+        {
+            _securityLog.LogAccessDenied(auth.UserId, auth.DisplayName, "post_not_public", $"/api/v1/blog/posts/{id}");
+            return NotFound(); // 404 not 403 — do not leak existence
+        }
+
+        return Ok(ToResponse(post));
+    }
+
+    /// <summary>Update editable fields of an owned post.</summary>
+    [HttpPut("{id:guid}")]
+    [ProducesResponseType(typeof(PostResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> Update(Guid id, [FromBody] UpdatePostRequest request, CancellationToken ct)
+    {
+        var auth = _auth.Current;
+        if (!auth.IsAuthenticated) return Unauthorized();
+
+        try
+        {
+            var post = await _posts.UpdateAsync(
+                id, auth.UserId, auth.IsAdmin,
+                request.Title, request.Excerpt, request.BodyHtml, request.BodyMarkdown,
+                request.CategoryId, request.MetaTitle, request.MetaDescription, request.FocusKeyword, ct);
+
+            if (post is null)
+            {
+                _securityLog.LogAccessDenied(auth.UserId, auth.DisplayName, "post_update_denied", $"/api/v1/blog/posts/{id}");
+                return NotFound();
+            }
+            return Ok(ToResponse(post));
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to update post {PostId}", id);
+            return StatusCode(500, new { error = "Failed to update post" });
+        }
+    }
+
+    /// <summary>Soft-delete an owned post.</summary>
+    [HttpDelete("{id:guid}")]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> Delete(Guid id, [FromQuery] string? reason, CancellationToken ct)
+    {
+        var auth = _auth.Current;
+        if (!auth.IsAuthenticated) return Unauthorized();
+
+        var deleted = await _posts.SoftDeleteAsync(id, auth.UserId, auth.IsAdmin, reason, ct);
+        if (!deleted)
+        {
+            _securityLog.LogAccessDenied(auth.UserId, auth.DisplayName, "post_delete_denied", $"/api/v1/blog/posts/{id}");
+            return NotFound();
+        }
+        return NoContent();
+    }
+
+    /// <summary>Transition post status (draft→scheduled→published→archived, etc.).</summary>
+    [HttpPost("{id:guid}/status")]
+    [ProducesResponseType(typeof(PostResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> Transition(Guid id, [FromBody] TransitionPostRequest request, CancellationToken ct)
+    {
+        var auth = _auth.Current;
+        if (!auth.IsAuthenticated) return Unauthorized();
+
+        try
+        {
+            var post = await _posts.TransitionAsync(id, auth.UserId, auth.IsAdmin, request.Status, request.ScheduledAt, ct);
+            if (post is null)
+            {
+                _securityLog.LogAccessDenied(auth.UserId, auth.DisplayName, "post_transition_denied", $"/api/v1/blog/posts/{id}");
+                return NotFound();
+            }
+            return Ok(ToResponse(post));
+        }
+        catch (InvalidPostTransitionException ex)
+        {
+            return BadRequest(new { error = ex.Message });
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { error = ex.Message });
+        }
+    }
+
+    private static PostResponse ToResponse(Post p) => new(
+        p.Id, p.AuthorId, p.Title, p.Slug, p.Excerpt, p.Status, p.Origin,
+        p.CategoryId, p.Category?.Name, p.WordCount, p.ReadMinutes, p.Featured,
+        p.PublishedAt, p.ScheduledAt, p.CreatedAt, p.UpdatedAt);
+}

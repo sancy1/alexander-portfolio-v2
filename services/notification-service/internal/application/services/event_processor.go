@@ -53,6 +53,7 @@ type RedisInboxInterface interface {
 	GetUnreadCount(ctx context.Context, userID uuid.UUID) (int64, error)
 	ResetUnreadCount(ctx context.Context, userID uuid.UUID) error
 	SetNX(ctx context.Context, key string, value interface{}, ttl time.Duration) (bool, error)
+	Delete(ctx context.Context, key string) error
 }
 
 type EventProcessor struct {
@@ -114,6 +115,7 @@ func (noopRedisInbox) ResetUnreadCount(context.Context, uuid.UUID) error        
 func (noopRedisInbox) SetNX(context.Context, string, interface{}, time.Duration) (bool, error) {
 	return true, nil
 }
+func (noopRedisInbox) Delete(context.Context, string) error { return nil }
 
 func (p *EventProcessor) SetRateLimiter(rateLimiter *RateLimiter) {
 	p.rateLimiter = rateLimiter
@@ -152,6 +154,19 @@ func (p *EventProcessor) ProcessEvent(ctx context.Context, envelope *dto.EventEn
 		return nil
 	}
 
+	// We now hold the idempotency claim. If processing fails, release the claim
+	// so the inbox backlog can retry — otherwise a transient failure would
+	// silently drop the notification for the full idempotency TTL (7 days).
+	if err := p.processEventClaimed(ctx, envelope, userID); err != nil {
+		p.releaseIdempotencyClaim(ctx, envelope.EventID)
+		return err
+	}
+	return nil
+}
+
+// processEventClaimed runs the post-idempotency pipeline. The caller owns the
+// idempotency claim and must release it (via releaseIdempotencyClaim) on error.
+func (p *EventProcessor) processEventClaimed(ctx context.Context, envelope *dto.EventEnvelope, userID uuid.UUID) error {
 	// Step 3: Fetch Routing Config
 	routing, err := p.fetchRoutingConfig(ctx, envelope)
 	if err != nil {
@@ -297,6 +312,17 @@ func (p *EventProcessor) ProcessEvent(ctx context.Context, envelope *dto.EventEn
 	}
 
 	return nil
+}
+
+// releaseIdempotencyClaim removes the idempotency marker so a failed event can
+// be retried by the inbox backlog worker.
+func (p *EventProcessor) releaseIdempotencyClaim(ctx context.Context, eventID string) {
+	key := fmt.Sprintf("event:processed:%s", eventID)
+	if err := p.redisInbox.Delete(ctx, key); err != nil {
+		logger.Warn("Failed to release idempotency claim after processing error",
+			zap.String("eventID", eventID),
+			zap.Error(err))
+	}
 }
 
 // Helper function to get keys from payload for debugging

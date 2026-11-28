@@ -145,3 +145,8 @@ func (c *NotificationCache) ResetUnreadCount(ctx context.Context, userID uuid.UU
 func (c *NotificationCache) SetNX(ctx context.Context, key string, value interface{}, ttl time.Duration) (bool, error) {
 	return c.client.SetNX(ctx, key, value, ttl).Result()
 }
+
+// Delete removes a key (used to release idempotency claims on processing failure).
+func (c *NotificationCache) Delete(ctx context.Context, key string) error {
+	return c.client.Del(ctx, key).Err()
+}

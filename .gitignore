@@ -87,10 +87,24 @@ Thumbs.db
 .env
 .env.local
 .env.*.local
+.env.development
+.env.staging
 .env.production
+.env.test
+**/.env
+**/.env.*
+!**/.env.example
+!**/.env.sample
+!**/.env.template
 .prod.yml
 *.secrets
 **/appsettings.Production.json
+**/appsettings.*.Local.json
+**/*.pfx
+**/*.p12
+**/id_rsa*
+**/*.pem
+!**/ca.pem
 
 # Production deployment files (local only)
 *.prod.yml

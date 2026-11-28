@@ -33,6 +33,15 @@ public class RedisCacheService : IRedisCacheService
         }
     }
 
+    public async Task<T?> GetStrictAsync<T>(string key)
+    {
+        var data = await _cache.GetStringAsync(key);
+        if (string.IsNullOrEmpty(data))
+            return default;
+
+        return JsonSerializer.Deserialize<T>(data);
+    }
+
     public async Task SetAsync<T>(string key, T value, TimeSpan? expiration = null)
     {
         try

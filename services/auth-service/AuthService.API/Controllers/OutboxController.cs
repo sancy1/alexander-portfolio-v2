@@ -6,7 +6,8 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.Extensions.Logging;
 using System.Threading.Tasks;
-using AuthService.Infrastructure.Services; // 👇 FIXED: Points to your verified, unique interface file location
+using System.Linq;
+using AuthService.Application.Interfaces.Persistence;
 
 namespace AuthService.API.Controllers;
 
@@ -15,12 +16,12 @@ namespace AuthService.API.Controllers;
 [Authorize(Roles = "Admin,SuperAdmin")]
 public class OutboxController : ControllerBase
 {
-    private readonly IOutboxProcessorService _outboxProcessor;
+    private readonly IOutboxRepository _outboxRepository;
     private readonly ILogger<OutboxController> _logger;
 
-    public OutboxController(IOutboxProcessorService outboxProcessor, ILogger<OutboxController> logger)
+    public OutboxController(IOutboxRepository outboxRepository, ILogger<OutboxController> logger)
     {
-        _outboxProcessor = outboxProcessor;
+        _outboxRepository = outboxRepository;
         _logger = logger;
     }
 
@@ -30,18 +31,32 @@ public class OutboxController : ControllerBase
     [HttpGet("pending")]
     public async Task<IActionResult> GetPendingCount()
     {
-        var count = await _outboxProcessor.GetPendingCountAsync();
+        var count = await _outboxRepository.GetPendingCountAsync();
         return Ok(new { pendingCount = count });
     }
 
     /// <summary>
-    /// Manually process pending outbox messages
+    /// List the oldest pending (globally unprocessed) outbox messages
     /// </summary>
-    [HttpPost("process")]
-    public async Task<IActionResult> ProcessPending([FromQuery] int maxMessages = 10)
+    [HttpGet("messages")]
+    public async Task<IActionResult> GetPendingMessages([FromQuery] int limit = 20)
     {
-        var processed = await _outboxProcessor.ProcessPendingMessagesAsync(maxMessages);
-        return Ok(new { processedCount = processed });
+        if (limit < 1) limit = 1;
+        if (limit > 100) limit = 100;
+
+        var messages = await _outboxRepository.GetUnprocessedMessagesAsync(limit);
+        return Ok(new
+        {
+            count = messages.Count,
+            messages = messages.Select(m => new
+            {
+                m.Id,
+                m.EventType,
+                m.RoutingKey,
+                m.CreatedAt,
+                m.ProcessedAt
+            })
+        });
     }
 
     /// <summary>
@@ -50,8 +65,8 @@ public class OutboxController : ControllerBase
     [HttpDelete("cleanup")]
     public async Task<IActionResult> CleanupOldMessages([FromQuery] int daysToKeep = 7)
     {
-        // 👇 FIXED: Changed from CleanupOldMessagesAsync to match your actual database repository method name
-        await _outboxProcessor.CleanupProcessedMessagesAsync(daysToKeep);
+        await _outboxRepository.CleanupProcessedMessagesAsync(daysToKeep);
+        _logger.LogInformation("Admin triggered outbox cleanup for messages older than {Days} days", daysToKeep);
         return Ok(new { message = $"Cleaned up messages older than {daysToKeep} days" });
     }
 }

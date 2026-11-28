@@ -13,8 +13,8 @@
     <PackageReference Include="xunit.runner.visualstudio" Version="2.8.2" />
     <PackageReference Include="Moq" Version="4.20.72" />
     <PackageReference Include="FluentAssertions" Version="7.0.0" />
-    <PackageReference Include="ApiPilot.Core" Version="1.0.6" />
-    <PackageReference Include="ApiPilot.AspNetCore" Version="1.0.6" />
+    <PackageReference Include="ApiPilot.Core" Version="1.0.7" />
+    <PackageReference Include="ApiPilot.AspNetCore" Version="1.0.7" />
     <PackageReference Include="coverlet.collector" Version="6.0.4" />
   </ItemGroup>
 

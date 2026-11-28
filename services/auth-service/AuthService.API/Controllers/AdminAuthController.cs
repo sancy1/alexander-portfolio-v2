@@ -545,7 +545,7 @@ public class AdminAuthController : ControllerBase
         }
 
         var adminId = Guid.Parse(adminIdClaim);
-        var command = new DeleteAccountCommand(adminId, request.ConfirmUsername, request.PermanentDelete, request.Reason);
+        var command = new DeleteAccountCommand(adminId, request.ConfirmUsername, request.CurrentPassword, request.PermanentDelete, request.Reason);
         var result = await _mediator.Send(command);
 
         if (!result.Success)

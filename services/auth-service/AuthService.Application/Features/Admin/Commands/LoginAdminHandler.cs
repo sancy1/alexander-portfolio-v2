@@ -10,6 +10,7 @@ using AuthService.Application.DTOs.Responses;
 using AuthService.Domain.Enums;
 using AuthService.Domain.Interfaces;
 using AuthService.Application.Interfaces.Persistence;
+using AuthService.Application.Interfaces.Security;
 using AuthService.Application.Common;
 using AdminEntity = AuthService.Domain.Entities.Admin;
 
@@ -22,6 +23,7 @@ public sealed class LoginAdminHandler : IRequestHandler<LoginAdminCommand, Admin
     private readonly IJwtGenerator _jwtGenerator;
     private readonly IOutboxRepository _outboxRepository;
     private readonly IUnitOfWork _unitOfWork;
+    private readonly ILoginLockoutService _lockoutService;
     private readonly string _dummyPasswordHash;
 
     public LoginAdminHandler(
@@ -29,13 +31,15 @@ public sealed class LoginAdminHandler : IRequestHandler<LoginAdminCommand, Admin
         IPasswordHasher passwordHasher,
         IJwtGenerator jwtGenerator,
         IOutboxRepository outboxRepository,
-        IUnitOfWork unitOfWork)
+        IUnitOfWork unitOfWork,
+        ILoginLockoutService lockoutService)
     {
         _adminRepository = adminRepository;
         _passwordHasher = passwordHasher;
         _jwtGenerator = jwtGenerator;
         _outboxRepository = outboxRepository;
         _unitOfWork = unitOfWork;
+        _lockoutService = lockoutService;
         // Pre-compute a valid BCrypt hash once so unknown-user logins perform a
         // real verification and do not leak account existence via timing.
         _dummyPasswordHash = passwordHasher.HashPassword(Guid.NewGuid().ToString("N"));
@@ -45,6 +49,14 @@ public sealed class LoginAdminHandler : IRequestHandler<LoginAdminCommand, Admin
         LoginAdminCommand request,
         CancellationToken cancellationToken)
     {
+        // Per-account lockout: complements IP rate limiting against distributed
+        // credential stuffing. Keyed on the normalized username/email.
+        var lockoutKey = request.Username.Trim().ToLowerInvariant();
+        if (await _lockoutService.IsLockedAsync(lockoutKey))
+        {
+            return AdminLoginResponse.CreateFailure("Account temporarily locked due to too many failed attempts. Try again later.");
+        }
+
         AdminEntity? admin = null;
 
         if (request.Username.Contains("@"))
@@ -118,6 +130,8 @@ public sealed class LoginAdminHandler : IRequestHandler<LoginAdminCommand, Admin
 
         if (admin == null || !_passwordHasher.VerifyPassword(request.Password, admin.PasswordHash))
         {
+            await _lockoutService.RecordFailureAsync(lockoutKey);
+
             var invalidCredentialsPayload = new
             {
                 username = request.Username,
@@ -143,6 +157,8 @@ public sealed class LoginAdminHandler : IRequestHandler<LoginAdminCommand, Admin
         // ====================================================================
         // SUCCESS PATHWAY - Single outbox entry for pull-based architecture
         // ====================================================================
+        await _lockoutService.ResetAsync(lockoutKey);
+
         admin.RecordLogin();
         _adminRepository.Update(admin);
 

@@ -76,7 +76,7 @@ public class AdminEventRouteController : ControllerBase
     [HttpPost]
     public async Task<IActionResult> AddRoute([FromBody] CreateRouteRequest request, CancellationToken cancellationToken = default)
     {
-        if (!IsAllowedEndpoint(request.TargetEndpoint))
+        if (!await IsAllowedEndpoint(request.TargetEndpoint))
         {
             return BadRequest(new { error = "TargetEndpoint must be a valid http/https URL and cannot point to internal or private addresses" });
         }
@@ -130,7 +130,7 @@ public class AdminEventRouteController : ControllerBase
         // Update only provided fields
         if (!string.IsNullOrEmpty(request.TargetEndpoint))
         {
-            if (!IsAllowedEndpoint(request.TargetEndpoint))
+            if (!await IsAllowedEndpoint(request.TargetEndpoint))
             {
                 return BadRequest(new { error = "TargetEndpoint must be a valid http/https URL and cannot point to internal or private addresses" });
             }
@@ -241,7 +241,7 @@ public class AdminEventRouteController : ControllerBase
     /// Validates that a route target is a public http/https endpoint and does not
     /// resolve to localhost or private/internal IP ranges (SSRF protection).
     /// </summary>
-    private static bool IsAllowedEndpoint(string? endpoint)
+    private static async Task<bool> IsAllowedEndpoint(string? endpoint)
     {
         if (string.IsNullOrWhiteSpace(endpoint))
         {
@@ -271,33 +271,60 @@ public class AdminEventRouteController : ControllerBase
             return false;
         }
 
-        if (System.Net.IPAddress.TryParse(host, out var ip))
+        // Resolve DNS and reject if ANY resolved address is private/loopback —
+        // blocks DNS-rebinding and public-hostnames-pointing-internal SSRF.
+        System.Net.IPAddress[] addresses;
+        try
         {
-            if (System.Net.IPAddress.IsLoopback(ip))
+            addresses = await System.Net.Dns.GetHostAddressesAsync(host);
+        }
+        catch
+        {
+            return false; // unresolvable host cannot be a valid route target
+        }
+
+        if (addresses.Length == 0)
+        {
+            return false;
+        }
+
+        foreach (var ip in addresses)
+        {
+            if (IsPrivateOrReserved(ip))
             {
                 return false;
-            }
-
-            var bytes = ip.GetAddressBytes();
-            // IPv4 private/reserved ranges
-            if (ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork)
-            {
-                if (bytes[0] == 10) return false;
-                if (bytes[0] == 127) return false;
-                if (bytes[0] == 0) return false;
-                if (bytes[0] == 169 && bytes[1] == 254) return false; // link-local
-                if (bytes[0] == 172 && bytes[1] >= 16 && bytes[1] <= 31) return false;
-                if (bytes[0] == 192 && bytes[1] == 168) return false;
-                if (bytes[0] == 100 && bytes[1] >= 64 && bytes[1] <= 127) return false; // CGNAT
-            }
-            else if (ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6)
-            {
-                if (ip.IsIPv6LinkLocal || ip.IsIPv6SiteLocal || ip.IsIPv6Multicast) return false;
-                if (bytes[0] == 0xFC || bytes[0] == 0xFD) return false; // ULA fc00::/7
             }
         }
 
         return true;
+    }
+
+    private static bool IsPrivateOrReserved(System.Net.IPAddress ip)
+    {
+        if (System.Net.IPAddress.IsLoopback(ip))
+        {
+            return true;
+        }
+
+        var bytes = ip.GetAddressBytes();
+        // IPv4 private/reserved ranges
+        if (ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork)
+        {
+            if (bytes[0] == 10) return true;
+            if (bytes[0] == 127) return true;
+            if (bytes[0] == 0) return true;
+            if (bytes[0] == 169 && bytes[1] == 254) return true; // link-local
+            if (bytes[0] == 172 && bytes[1] >= 16 && bytes[1] <= 31) return true;
+            if (bytes[0] == 192 && bytes[1] == 168) return true;
+            if (bytes[0] == 100 && bytes[1] >= 64 && bytes[1] <= 127) return true; // CGNAT
+        }
+        else if (ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6)
+        {
+            if (ip.IsIPv6LinkLocal || ip.IsIPv6SiteLocal || ip.IsIPv6Multicast) return true;
+            if (bytes[0] == 0xFC || bytes[0] == 0xFD) return true; // ULA fc00::/7
+        }
+
+        return false;
     }
 }
 

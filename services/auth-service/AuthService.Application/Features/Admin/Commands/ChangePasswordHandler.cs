@@ -144,6 +144,7 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 using AuthService.Application.Interfaces.Persistence;
+using AuthService.Application.Interfaces.Security;
 using AuthService.Domain.Interfaces;
 using AuthService.Application.Common;
 
@@ -155,17 +156,20 @@ public sealed class ChangePasswordHandler : IRequestHandler<ChangePasswordComman
     private readonly IUnitOfWork _unitOfWork;
     private readonly IPasswordHasher _passwordHasher;
     private readonly IOutboxRepository _outboxRepository;
+    private readonly ITokenBlacklistService _tokenBlacklistService;
 
     public ChangePasswordHandler(
         IAdminRepository adminRepository,
         IUnitOfWork unitOfWork,
         IPasswordHasher passwordHasher,
-        IOutboxRepository outboxRepository)
+        IOutboxRepository outboxRepository,
+        ITokenBlacklistService tokenBlacklistService)
     {
         _adminRepository = adminRepository;
         _unitOfWork = unitOfWork;
         _passwordHasher = passwordHasher;
         _outboxRepository = outboxRepository;
+        _tokenBlacklistService = tokenBlacklistService;
     }
 
     public async Task<bool> Handle(ChangePasswordCommand request, CancellationToken cancellationToken)
@@ -228,6 +232,10 @@ public sealed class ChangePasswordHandler : IRequestHandler<ChangePasswordComman
 
         // 🏗️ Admin updates and outbox commit in one singular PostgreSQL transaction block
         await _unitOfWork.SaveChangesAsync(cancellationToken);
+
+        // Revoke all previously issued tokens — a stolen session must not survive
+        // a credential change.
+        await _tokenBlacklistService.RevokeUserTokensAsync(admin.Id);
 
         return true;
     }

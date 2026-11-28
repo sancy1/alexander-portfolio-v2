@@ -231,7 +231,8 @@ public class SocialAuthController : ControllerBase
                 userId = result.UserId,
                 email = googleUser.Email,
                 name = googleUser.Name,
-                provider = "google"
+                provider = "google",
+                registrationToken = result.RegistrationToken
             });
         }
 
@@ -371,7 +372,8 @@ public class SocialAuthController : ControllerBase
                 userId = result.UserId,
                 email = primaryEmail,
                 name = githubUser.Name ?? githubUser.Login,
-                provider = "github"
+                provider = "github",
+                registrationToken = result.RegistrationToken
             });
         }
 

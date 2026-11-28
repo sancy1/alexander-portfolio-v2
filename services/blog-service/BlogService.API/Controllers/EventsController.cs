@@ -1,0 +1,171 @@
+// filepath: BlogService.API/Controllers/EventsController.cs
+// layer:    API / Controllers
+// purpose:  Inbound event ingest endpoint — push path for auth-service EventRoutes
+//           fan-out and any future producer. API-key auth, inbox staging, dispatch.
+
+using System.Text.Json;
+using BlogService.Application.Interfaces.Events;
+using BlogService.Application.Interfaces.Messaging;
+using BlogService.Domain.Entities;
+using Microsoft.AspNetCore.Mvc;
+
+namespace BlogService.API.Controllers;
+
+/// <summary>
+/// Receives inbound events from producer services. The primary consumer today is
+/// auth-service's EventDispatcher (EventRoutes push); the AuthInboxPollerJob covers
+/// the pull path. Both converge on the same inbox → registry → handler pipeline.
+/// </summary>
+/// <remarks>
+/// Auth: X-Api-Key header (INTER_SERVICE_API_KEY), same contract as the outbox
+/// endpoints. The body is the raw EventEnvelope JSON exactly as the producer
+/// serialized it — stored verbatim in inbox_messages.payload (jsonb).
+/// Idempotent: a duplicate eventId returns 200 with duplicate=true and is not
+/// re-dispatched.
+/// </remarks>
+[ApiController]
+[Route("api/v1/events")]
+[Produces("application/json")]
+public sealed class EventsController : ControllerBase
+{
+    private readonly IInboxProcessor _inbox;
+    private readonly IEventHandlerRegistry _registry;
+    private readonly IConfiguration _configuration;
+    private readonly ILogger<EventsController> _logger;
+
+    /// <summary>Creates the controller.</summary>
+    public EventsController(
+        IInboxProcessor inbox,
+        IEventHandlerRegistry registry,
+        IConfiguration configuration,
+        ILogger<EventsController> logger)
+    {
+        _inbox = inbox;
+        _registry = registry;
+        _configuration = configuration;
+        _logger = logger;
+    }
+
+    private bool ValidateApiKey()
+    {
+        if (!Request.Headers.TryGetValue("X-Api-Key", out var extractedApiKey))
+        {
+            return false;
+        }
+
+        var expected = Environment.GetEnvironmentVariable("INTER_SERVICE_API_KEY")
+            ?? _configuration["InterService:ApiKey"];
+        if (string.IsNullOrWhiteSpace(expected))
+        {
+            _logger.LogError("InterService:ApiKey is not configured. All event ingest requests will be rejected.");
+            return false;
+        }
+
+        return FixedTimeEquals(extractedApiKey.ToString(), expected);
+    }
+
+    private static bool FixedTimeEquals(string a, string b)
+    {
+        if (a.Length != b.Length) return false;
+        var diff = 0;
+        for (var i = 0; i < a.Length; i++)
+        {
+            diff |= a[i] ^ b[i];
+        }
+        return diff == 0;
+    }
+
+    /// <summary>
+    /// POST /api/v1/events/inbound — stage and dispatch one event envelope.
+    /// </summary>
+    [HttpPost("inbound")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    public async Task<IActionResult> Inbound(CancellationToken ct)
+    {
+        if (!ValidateApiKey())
+        {
+            _logger.LogWarning("Unauthorized event ingest attempt from {RemoteIp}", HttpContext.Connection.RemoteIpAddress);
+            return Unauthorized(new { error = "Invalid or missing API key" });
+        }
+
+        string rawBody;
+        using (var reader = new StreamReader(Request.Body))
+        {
+            rawBody = await reader.ReadToEndAsync(ct);
+        }
+
+        if (string.IsNullOrWhiteSpace(rawBody))
+        {
+            return BadRequest(new { error = "Empty body" });
+        }
+
+        Guid eventId;
+        string eventType;
+        string? routingKey = null;
+        string? sourceService = null;
+        try
+        {
+            using var doc = JsonDocument.Parse(rawBody);
+            var root = doc.RootElement;
+
+            if (!root.TryGetProperty("eventId", out var eidProp)
+                || !Guid.TryParse(eidProp.GetString(), out eventId))
+            {
+                return BadRequest(new { error = "Missing or invalid eventId" });
+            }
+
+            eventType = root.TryGetProperty("eventType", out var etProp)
+                ? etProp.GetString() ?? string.Empty
+                : string.Empty;
+            if (string.IsNullOrWhiteSpace(eventType))
+            {
+                return BadRequest(new { error = "Missing eventType" });
+            }
+
+            if (root.TryGetProperty("routingKey", out var rkProp)) routingKey = rkProp.GetString();
+            if (root.TryGetProperty("sourceService", out var ssProp)) sourceService = ssProp.GetString();
+        }
+        catch (JsonException ex)
+        {
+            return BadRequest(new { error = $"Invalid JSON: {ex.Message}" });
+        }
+
+        var row = new InboxMessage
+        {
+            Id = Guid.NewGuid(),
+            EventId = eventId,
+            EventType = eventType,
+            RoutingKey = routingKey,
+            SourceService = string.IsNullOrWhiteSpace(sourceService) ? "unknown" : sourceService,
+            Payload = rawBody,
+            ReceivedAt = DateTime.UtcNow,
+            Processed = false,
+            RetryCount = 0,
+            CreatedAt = DateTime.UtcNow
+        };
+
+        var inserted = await _inbox.InsertIfNotExistsAsync(row, ct);
+        if (!inserted)
+        {
+            return Ok(new { received = true, duplicate = true, eventId, eventType });
+        }
+
+        try
+        {
+            await _registry.DispatchAsync(row, ct);
+            await _inbox.MarkAsProcessedAsync(row.EventId, null, ct);
+            return Ok(new { received = true, duplicate = false, processed = true, eventId, eventType });
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Dispatch failed for inbound event {EventId} ({EventType}).", eventId, eventType);
+            await _inbox.MarkAsProcessedAsync(row.EventId, ex.Message, ct);
+            // Return 200 anyway: the event is safely staged in the inbox and will be
+            // retried from the backlog. A 5xx would make the producer retry and hit
+            // the dedup path — same outcome, more noise.
+            return Ok(new { received = true, duplicate = false, processed = false, eventId, eventType, error = ex.Message });
+        }
+    }
+}

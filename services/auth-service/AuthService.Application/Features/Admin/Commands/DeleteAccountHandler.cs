@@ -200,6 +200,7 @@ using System.Threading.Tasks;
 using AuthService.Application.DTOs.Responses;
 using AuthService.Application.Interfaces.Persistence;
 using AuthService.Application.Interfaces.Services;
+using AuthService.Domain.Interfaces;
 using AuthService.Application.Common;
 
 namespace AuthService.Application.Features.Admin.Commands;
@@ -210,17 +211,20 @@ public sealed class DeleteAccountHandler : IRequestHandler<DeleteAccountCommand,
     private readonly IUnitOfWork _unitOfWork;
     private readonly ICloudinaryService _cloudinaryService;
     private readonly IOutboxRepository _outboxRepository;
+    private readonly IPasswordHasher _passwordHasher;
 
     public DeleteAccountHandler(
         IAdminRepository adminRepository,
         IUnitOfWork unitOfWork,
         ICloudinaryService cloudinaryService,
-        IOutboxRepository outboxRepository)
+        IOutboxRepository outboxRepository,
+        IPasswordHasher passwordHasher)
     {
         _adminRepository = adminRepository;
         _unitOfWork = unitOfWork;
         _cloudinaryService = cloudinaryService;
         _outboxRepository = outboxRepository;
+        _passwordHasher = passwordHasher;
     }
 
     public async Task<DeleteAccountResponse> Handle(DeleteAccountCommand request, CancellationToken cancellationToken)
@@ -236,6 +240,14 @@ public sealed class DeleteAccountHandler : IRequestHandler<DeleteAccountCommand,
         if (admin.Username != request.ConfirmUsername)
         {
             return new DeleteAccountResponse { Success = false, Message = "Username confirmation does not match" };
+        }
+
+        // Step-up authentication: a valid session token alone must not be enough
+        // to destroy an account — require the current password as well.
+        if (string.IsNullOrEmpty(request.CurrentPassword) ||
+            !_passwordHasher.VerifyPassword(request.CurrentPassword, admin.PasswordHash))
+        {
+            return new DeleteAccountResponse { Success = false, Message = "Current password is incorrect" };
         }
 
         // Keep a snapshot of the image URL locally before mutating or removing the entity context

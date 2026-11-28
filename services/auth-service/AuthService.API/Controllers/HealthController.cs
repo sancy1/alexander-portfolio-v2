@@ -72,7 +72,7 @@ public sealed class HealthController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Dependency connectivity check failed");
-            return StatusCode(500, new { status = "unhealthy", error = ex.Message });
+            return StatusCode(500, new { status = "unhealthy", error = "Dependency check failed" });
         }
     }
 
@@ -125,7 +125,6 @@ public sealed class HealthController : ControllerBase
             {
                 status = "unhealthy",
                 database = "error",
-                error = ex.Message,
                 timestamp = DateTime.UtcNow
             });
         }

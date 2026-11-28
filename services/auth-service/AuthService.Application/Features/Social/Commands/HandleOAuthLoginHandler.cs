@@ -255,9 +255,10 @@ public sealed class HandleOAuthLoginHandler : IRequestHandler<HandleOAuthLoginCo
         // Execute unified atomic context commit inside PostgreSQL
         await _unitOfWork.SaveChangesAsync(cancellationToken);
 
-        var registerToken = _jwtGenerator.GenerateUserToken(newUser);
-        var coldSignupResponse = AuthResponse.CreateSuccess(registerToken, newUser.Id);
-        coldSignupResponse.RegistrationToken = _jwtGenerator.GenerateRegistrationToken(newUser.Id);
-        return coldSignupResponse;
+        // Cold signup: issue ONLY the short-lived registration token. The full
+        // access JWT is granted exclusively by CompleteUserProfileHandler after
+        // the user finishes registration — an incomplete account must not hold
+        // an authenticated session.
+        return AuthResponse.CreateProfileIncomplete(newUser.Id, _jwtGenerator.GenerateRegistrationToken(newUser.Id));
     }
 }

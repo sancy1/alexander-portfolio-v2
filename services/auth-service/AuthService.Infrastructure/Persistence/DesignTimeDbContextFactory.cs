@@ -5,6 +5,8 @@
 
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Design;
+using Microsoft.Extensions.Options;
+using AuthService.Application.Common;
 
 namespace AuthService.Infrastructure.Persistence;
 
@@ -19,11 +21,18 @@ public class DesignTimeDbContextFactory : IDesignTimeDbContextFactory<AppDbConte
         
         if (string.IsNullOrEmpty(databaseUrl))
         {
-            // Fallback for migrations (use Neon connection)
-            databaseUrl = "Host=ep-fragrant-bread-aqz5rywh-pooler.c-8.us-east-1.aws.neon.tech;Port=5432;Database=neondb;Username=neondb_owner;Password=***REMOVED-ROTATE***;SslMode=Require;";
+            throw new InvalidOperationException(
+                "DATABASE_URL environment variable is required for design-time migrations. " +
+                "Set it to the Neon connection string (never hardcode credentials).");
         }
         
-        optionsBuilder.UseNpgsql(databaseUrl);
+        // Route through DatabaseConnectionManager so design-time migrations use the
+        // exact same connection string as runtime — including SearchPath=public,
+        // which keeps EF history/tables in the correct schema on this shared Neon DB.
+        var settings = new DatabaseSettings { ConnectionString = databaseUrl };
+        var connectionManager = new DatabaseConnectionManager(Options.Create(settings));
+        optionsBuilder.UseNpgsql(connectionManager.BuildOptimizedConnectionString(), npgsql =>
+            npgsql.MigrationsHistoryTable("__EFMigrationsHistory", "public"));
         
         return new AppDbContext(optionsBuilder.Options);
     }

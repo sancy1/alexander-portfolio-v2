@@ -1,0 +1,32 @@
+// filepath: BlogService.Infrastructure/Persistence/AppDbContext.cs
+// Purpose: DbContext for blog-service. Schema-isolated to "blog" — no cross-schema
+//          foreign keys; auth references are logical UUIDs only (platform decision D1).
+
+using System.Reflection;
+using Microsoft.EntityFrameworkCore;
+using BlogService.Domain.Entities;
+
+namespace BlogService.Infrastructure.Persistence;
+
+public class AppDbContext : DbContext
+{
+    public AppDbContext(DbContextOptions<AppDbContext> options) : base(options)
+    {
+    }
+
+    // Outbox entities (M01 — contract mirror of blog.outbox_*)
+    public DbSet<OutboxMessage> OutboxMessages => Set<OutboxMessage>();
+    public DbSet<OutboxMessageConsumer> OutboxMessageConsumers => Set<OutboxMessageConsumer>();
+
+    // Inbox + member projection (M02 — auth event consumption)
+    public DbSet<InboxMessage> InboxMessages => Set<InboxMessage>();
+    public DbSet<BlogMember> BlogMembers => Set<BlogMember>();
+
+    protected override void OnModelCreating(ModelBuilder modelBuilder)
+    {
+        base.OnModelCreating(modelBuilder);
+        // Automatically applies all IEntityTypeConfiguration<T> classes in this assembly.
+        modelBuilder.HasDefaultSchema("blog");
+        modelBuilder.ApplyConfigurationsFromAssembly(Assembly.GetExecutingAssembly());
+    }
+}

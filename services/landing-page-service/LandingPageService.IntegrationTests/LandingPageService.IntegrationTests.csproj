@@ -15,8 +15,8 @@
     <PackageReference Include="Testcontainers" Version="4.0.0" />
     <PackageReference Include="Testcontainers.PostgreSql" Version="4.0.0" />
     <PackageReference Include="FluentAssertions" Version="7.0.0" />
-    <PackageReference Include="ApiPilot.Core" Version="1.0.6" />
-    <PackageReference Include="ApiPilot.AspNetCore" Version="1.0.6" />
+    <PackageReference Include="ApiPilot.Core" Version="1.0.7" />
+    <PackageReference Include="ApiPilot.AspNetCore" Version="1.0.7" />
     <PackageReference Include="coverlet.collector" Version="6.0.4" />
   </ItemGroup>
 

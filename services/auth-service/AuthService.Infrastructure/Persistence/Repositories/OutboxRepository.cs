@@ -75,4 +75,51 @@ public class OutboxRepository : IOutboxRepository
 
         _context.OutboxMessages.UpdateRange(messages);
     }
+
+    public async Task<List<OutboxMessage>> GetUnprocessedForConsumerAsync(string consumerId, int maxCount = 10)
+    {
+        // Per-consumer visibility: a message is pending for this consumer until
+        // THIS consumer has a processed consumer-tracking row for it. The legacy
+        // global ProcessedAt flag is intentionally NOT consulted — notification's
+        // global ack must not hide events from blog-service and vice versa.
+        return await _context.OutboxMessages
+            .Where(m => !_context.OutboxMessageConsumers
+                .Any(c => c.OutboxMessageId == m.Id
+                       && c.ConsumerId == consumerId
+                       && c.ProcessedAt != null))
+            .OrderBy(m => m.CreatedAt)
+            .Take(maxCount)
+            .ToListAsync();
+    }
+
+    public async Task MarkForConsumerAsync(List<Guid> messageIds, string consumerId)
+    {
+        var now = DateTime.UtcNow;
+
+        var existing = await _context.OutboxMessageConsumers
+            .Where(c => messageIds.Contains(c.OutboxMessageId) && c.ConsumerId == consumerId)
+            .ToListAsync();
+
+        var existingIds = existing.Select(c => c.OutboxMessageId).ToHashSet();
+
+        foreach (var row in existing)
+        {
+            if (row.ProcessedAt == null)
+            {
+                row.ProcessedAt = now;
+            }
+        }
+
+        foreach (var messageId in messageIds.Where(id => !existingIds.Contains(id)))
+        {
+            _context.OutboxMessageConsumers.Add(new OutboxMessageConsumer
+            {
+                Id = Guid.NewGuid(),
+                OutboxMessageId = messageId,
+                ConsumerId = consumerId,
+                ProcessedAt = now,
+                CreatedAt = now
+            });
+        }
+    }
 }

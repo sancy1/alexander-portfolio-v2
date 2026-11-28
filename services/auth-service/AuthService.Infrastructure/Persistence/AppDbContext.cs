@@ -153,6 +153,7 @@ public class AppDbContext : DbContext
     public DbSet<Admin> Admins { get; set; }
     public DbSet<SocialUser> SocialUsers { get; set; }
     public DbSet<OutboxMessage> OutboxMessages { get; set; }
+    public DbSet<OutboxMessageConsumer> OutboxMessageConsumers { get; set; }
     public DbSet<EventRoute> EventRoutes { get; set; }
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
@@ -232,7 +233,26 @@ public class AppDbContext : DbContext
             entity.Property(e => e.Broker).HasMaxLength(50);
             entity.Property(e => e.IsProcessed).HasComputedColumnSql("(\"ProcessedAt\" IS NOT NULL)");
         });
+        // OutboxMessageConsumer Configuration (S00 - per-consumer ack tracking)
+        modelBuilder.Entity<OutboxMessageConsumer>(entity =>
+        {
+            entity.ToTable("OutboxMessageConsumers", "public");
+            entity.HasKey(e => e.Id);
+            entity.Property(e => e.ConsumerId).HasMaxLength(100).IsRequired();
 
+            entity.HasIndex(e => new { e.OutboxMessageId, e.ConsumerId })
+                .IsUnique()
+                .HasDatabaseName("UQ_OutboxConsumers_Message_Consumer");
+            entity.HasIndex(e => e.ConsumerId)
+                .HasDatabaseName("IX_OutboxConsumers_ConsumerId");
+
+            entity.HasOne(e => e.OutboxMessage)
+                .WithMany()
+                .HasForeignKey(e => e.OutboxMessageId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        // 
         // EventRoute Configuration
         modelBuilder.Entity<EventRoute>(entity =>
         {

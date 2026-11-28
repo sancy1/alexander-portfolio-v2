@@ -96,6 +96,11 @@ public class DatabaseConnectionManager : IDatabaseConnectionManager
         builder.Timeout = 15;
         builder.ConnectionIdleLifetime = 600; // Increased from 300 to 600 for Neon DB stability
 
+        // The Neon database default search_path is "notification, public". Auth's
+        // tables live in public — pin the schema so EF resolves unqualified
+        // tables/history consistently at runtime and design-time.
+        builder.SearchPath = "public";
+
         return builder.ToString();
     }
 

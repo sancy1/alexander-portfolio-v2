@@ -11,4 +11,5 @@ app:
 
 auth_service:
   url: "http://localhost:5000"
-  api_key: "***REMOVED-ROTATE***"
+  # api_key is read from INTER_SERVICE_API_KEY env var — never commit real keys.
+  api_key: ""

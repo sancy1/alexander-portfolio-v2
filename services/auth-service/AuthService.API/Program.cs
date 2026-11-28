@@ -18,6 +18,7 @@ using AuthService.Domain.Interfaces;
 using AuthService.Application.Interfaces.Security;
 using System.Text;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.IdentityModel.Tokens;
 using AuthService.Application.Interfaces.Services;
 
@@ -196,6 +197,7 @@ builder.Services.AddScoped<IUnitOfWork, UnitOfWork>();
 
 // Register security services
 builder.Services.AddSingleton<IPasswordHasher, PasswordHasher>();
+builder.Services.AddSingleton<ILoginLockoutService, LoginLockoutService>();
 builder.Services.AddSingleton<AuthService.Application.Interfaces.Security.IAdminKeyValidator, AuthService.Infrastructure.Security.AdminKeyValidator>();
 builder.Services.AddSingleton<IJwtGenerator, JwtGenerator>();
 
@@ -315,6 +317,10 @@ builder.Services.AddDbContext<AppDbContext>((serviceProvider, options) =>
             maxRetryCount: 6,
             maxRetryDelay: TimeSpan.FromSeconds(30),
             errorCodesToAdd: null);
+        // Shared Neon DB has search_path "notification, public" — pin the EF
+        // migrations history table to public so it never resolves to the
+        // notification schema's copy.
+        npgsqlOptions.MigrationsHistoryTable("__EFMigrationsHistory", "public");
     });
 });
 
@@ -543,6 +549,18 @@ else
 {
     app.UseCors("DevelopmentCors");
 }
+
+// Honor X-Forwarded-For/Proto from the edge proxy so rate limiting and audit
+// logs see the real client IP instead of the gateway's address.
+app.UseForwardedHeaders(new ForwardedHeadersOptions
+{
+    ForwardedHeaders = Microsoft.AspNetCore.HttpOverrides.ForwardedHeaders.XForwardedFor |
+                       Microsoft.AspNetCore.HttpOverrides.ForwardedHeaders.XForwardedProto
+});
+
+// Block direct access to non-bypassed endpoints unless the request arrives via
+// the API gateway (X-Gateway-Secret). Fails closed in Production when unset.
+app.UseMiddleware<GatewaySecretMiddleware>();
 
 app.UseMiddleware<RateLimitingMiddleware>();
 app.UseAuthentication();

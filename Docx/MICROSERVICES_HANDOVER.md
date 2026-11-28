@@ -776,7 +776,7 @@ CREATE INDEX idx_refresh_tokens_expires_at ON auth.refresh_tokens(expires_at);
 ```env
 DATABASE_URL=postgresql://user:password@host:5432/database?sslmode=require&search_path=notification
 PORT=8081
-API_KEY=***REMOVED-ROTATE***
+API_KEY=<INTER_SERVICE_API_KEY>
 LOG_LEVEL=info
 ```
 
@@ -812,23 +812,23 @@ JWT_EXPIRATION_MINUTES=60
 - Direct: `ep-fragrant-bread-aqz5rywh.c-8.us-east-1.aws.neon.tech`
 - Database: `neondb`
 - User: `neondb_owner`
-- Password: `***REMOVED-ROTATE***`
+- Password: **REDACTED — rotate in Neon console; never commit credentials. Retrieve from your secret manager / `.env` files.**
 
 **Recommended DSN Format:**
 ```
-postgresql://neondb_owner:***REMOVED-ROTATE***@ep-fragrant-bread-aqz5rywh.c-8.us-east-1.aws.neon.tech/neondb?sslmode=require&search_path=notification
+postgresql://neondb_owner:<DB_PASSWORD>@ep-fragrant-bread-aqz5rywh.c-8.us-east-1.aws.neon.tech/neondb?sslmode=require&search_path=notification
 ```
 
 ### 8.3 API Keys and Secrets
 
 **Inter-Service API Key:**
 ```
-***REMOVED-ROTATE***
+<INTER_SERVICE_API_KEY — stored in .env / secret manager only>
 ```
 
 **JWT Secret:**
 ```
-***REMOVED-ROTATE***
+<JWT_SECRET — stored in .env / secret manager only; rotate if previously committed>
 ```
 
 ### 8.4 Testing Commands
@@ -840,7 +840,7 @@ curl http://localhost:8081/health
 
 #### Test Outbox Endpoint
 ```bash
-curl -H "X-API-Key: ***REMOVED-ROTATE***" \
+curl -H "X-API-Key: <INTER_SERVICE_API_KEY>" \
      "http://localhost:8081/api/v1/outbox/pending?consumer_id=landing-page-service&limit=10"
 ```
 

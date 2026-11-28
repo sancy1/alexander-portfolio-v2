@@ -17,19 +17,22 @@ public sealed class ResetPasswordHandler : IRequestHandler<ResetPasswordCommand,
     private readonly IPasswordHasher _passwordHasher;
     private readonly IAdminKeyValidator _adminKeyValidator;
     private readonly IOutboxRepository _outboxRepository;
+    private readonly ITokenBlacklistService _tokenBlacklistService;
 
     public ResetPasswordHandler(
         IAdminRepository adminRepository,
         IUnitOfWork unitOfWork,
         IPasswordHasher passwordHasher,
         IAdminKeyValidator adminKeyValidator,
-        IOutboxRepository outboxRepository)
+        IOutboxRepository outboxRepository,
+        ITokenBlacklistService tokenBlacklistService)
     {
         _adminRepository = adminRepository;
         _unitOfWork = unitOfWork;
         _passwordHasher = passwordHasher;
         _adminKeyValidator = adminKeyValidator;
         _outboxRepository = outboxRepository;
+        _tokenBlacklistService = tokenBlacklistService;
     }
 
     public async Task<bool> Handle(ResetPasswordCommand request, CancellationToken cancellationToken)
@@ -114,6 +117,10 @@ public sealed class ResetPasswordHandler : IRequestHandler<ResetPasswordCommand,
         // 🏗️ Rules Applied: SINGLE TRANSACTION COMMIT ENTRY POINT
         // Guarantees all data changes, task records, and log entries succeed or fail together.
         await _unitOfWork.SaveChangesAsync(cancellationToken);
+
+        // Revoke all previously issued tokens — a stolen session must not survive
+        // a credential reset.
+        await _tokenBlacklistService.RevokeUserTokensAsync(admin.Id);
 
         return true;
     }

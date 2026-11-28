@@ -40,6 +40,9 @@ COPY ca.pem /app/ca.pem
 ENV ASPNETCORE_URLS=http://+:8080
 ENV ASPNETCORE_ENVIRONMENT=Production
 
+# Run as non-root (built-in 'app' user in the aspnet runtime image)
+USER app
+
 HEALTHCHECK --interval=30s --timeout=5s --start-period=40s --retries=3 \
     CMD curl -f http://localhost:8080/api/v1/health/ping || exit 1
 

@@ -32,10 +32,27 @@ public class InterServiceOutboxController : ControllerBase
         _outboxRepository = outboxRepository;
         _unitOfWork = unitOfWork;
         _logger = logger;
-        _apiKey = configuration["InterService:ApiKey"]
-            ?? Environment.GetEnvironmentVariable("INTER_SERVICE_API_KEY")
-            ?? throw new InvalidOperationException("InterService:ApiKey (or INTER_SERVICE_API_KEY) must be configured.");
+        // Treat empty/whitespace config values as missing so the env var fallback works.
+        var configuredKey = configuration["InterService:ApiKey"];
+        _apiKey = !string.IsNullOrWhiteSpace(configuredKey)
+            ? configuredKey
+            : Environment.GetEnvironmentVariable("INTER_SERVICE_API_KEY")
+                ?? throw new InvalidOperationException("InterService:ApiKey (or INTER_SERVICE_API_KEY) must be configured.");
     }
+
+    /// <summary>
+    /// Known outbox consumers. The consumer identifier is a trust boundary: only
+    /// registered consumers may poll or ack, preventing one service from
+    /// impersonating another and suppressing its event delivery.
+    /// </summary>
+    private static readonly HashSet<string> AllowedConsumers = new(StringComparer.Ordinal)
+    {
+        "notification-service",
+        "blog-service"
+    };
+
+    private const int MaxAckBatchSize = 500;
+    private const int MaxConsumerLength = 100;
 
     private bool ValidateApiKey()
     {
@@ -93,12 +110,14 @@ public class InterServiceOutboxController : ControllerBase
     }
 
     /// <summary>
-    /// GET /api/outbox/pending - Fetch unprocessed outbox records for notification-service
+    /// GET /api/outbox/pending?consumer=X&amp;limit=N - Fetch outbox records.
+    /// With consumer: returns messages not yet acked BY THAT consumer (per-consumer
+    /// fan-out, S00). Without consumer: legacy global-unprocessed view (notification).
     /// </summary>
     [HttpGet("pending")]
     [ProducesResponseType(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
-    public async Task<IActionResult> GetPending([FromQuery] int limit = 20)
+    public async Task<IActionResult> GetPending([FromQuery] int limit = 20, [FromQuery] string? consumer = null)
     {
         if (!ValidateApiKey())
         {
@@ -109,7 +128,21 @@ public class InterServiceOutboxController : ControllerBase
         if (limit < 1) limit = 1;
         if (limit > 100) limit = 100;
 
-        var pendingMessages = await _outboxRepository.GetUnprocessedMessagesAsync(limit);
+        if (!string.IsNullOrWhiteSpace(consumer) && !IsAllowedConsumer(consumer))
+        {
+            _logger.LogWarning("Rejected outbox poll for unknown consumer {Consumer} from {RemoteIpAddress}", consumer, HttpContext.Connection.RemoteIpAddress);
+            return BadRequest(new { error = "Unknown consumer" });
+        }
+
+        List<OutboxMessage> pendingMessages;
+        if (!string.IsNullOrWhiteSpace(consumer))
+        {
+            pendingMessages = await _outboxRepository.GetUnprocessedForConsumerAsync(consumer, limit);
+        }
+        else
+        {
+            pendingMessages = await _outboxRepository.GetUnprocessedMessagesAsync(limit);
+        }
         
         var response = pendingMessages.Select(m => new OutboxMessageDto
         {
@@ -143,12 +176,41 @@ public class InterServiceOutboxController : ControllerBase
             return BadRequest(new { error = "MessageIds cannot be empty" });
         }
 
-        await _outboxRepository.MarkMessagesAsProcessedAsync(request.MessageIds);
-        await _unitOfWork.SaveChangesAsync();
-        
-        _logger.LogInformation("Acknowledged and saved {Count} outbox messages as processed", request.MessageIds.Count);
-        
+        if (request.MessageIds.Count > MaxAckBatchSize)
+        {
+            return BadRequest(new { error = $"MessageIds cannot exceed {MaxAckBatchSize} per request" });
+        }
+
+        if (!string.IsNullOrWhiteSpace(request.Consumer))
+        {
+            if (!IsAllowedConsumer(request.Consumer))
+            {
+                _logger.LogWarning("Rejected outbox ack for unknown consumer {Consumer} from {RemoteIpAddress}", request.Consumer, HttpContext.Connection.RemoteIpAddress);
+                return BadRequest(new { error = "Unknown consumer" });
+            }
+
+            // Per-consumer ack (S00): records this consumer's acknowledgement only.
+            // Does NOT set the global ProcessedAt — other consumers still see the event.
+            await _outboxRepository.MarkForConsumerAsync(request.MessageIds, request.Consumer);
+            await _unitOfWork.SaveChangesAsync();
+
+            _logger.LogInformation("Consumer {Consumer} acknowledged {Count} outbox messages", request.Consumer, request.MessageIds.Count);
+        }
+        else
+        {
+            // Legacy global ack (notification-service path): marks ProcessedAt for everyone.
+            await _outboxRepository.MarkMessagesAsProcessedAsync(request.MessageIds);
+            await _unitOfWork.SaveChangesAsync();
+
+            _logger.LogInformation("Acknowledged and saved {Count} outbox messages as processed", request.MessageIds.Count);
+        }
+
         return Ok(new { acknowledged = request.MessageIds.Count });
+    }
+
+    private static bool IsAllowedConsumer(string consumer)
+    {
+        return consumer.Length <= MaxConsumerLength && AllowedConsumers.Contains(consumer);
     }
 }
 
@@ -165,4 +227,11 @@ public class OutboxMessageDto
 public class AcknowledgeRequest
 {
     public List<Guid> MessageIds { get; set; } = new();
+
+    /// <summary>
+    /// Optional consumer identifier (S00). When present, the ack is recorded
+    /// per-consumer and does not affect the global ProcessedAt flag. When absent,
+    /// the legacy global ack path is used (notification-service compatibility).
+    /// </summary>
+    public string? Consumer { get; set; }
 }

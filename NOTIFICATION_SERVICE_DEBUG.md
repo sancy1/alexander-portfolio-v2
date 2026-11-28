@@ -100,7 +100,7 @@ go run cmd/check_inbox_messages/main.go
 Invoke-WebRequest -Uri "http://localhost:8081/api/v1/events?userId=11adabcd-664f-4c08-94f2-400b603d4bef" -Headers @{"Authorization"="Bearer YOUR_JWT_TOKEN"} -Method GET
 
 # Check landing-page-service outbox
-Invoke-WebRequest -Uri "http://localhost:5287/api/v1/outbox/pending?consumer=notification-service" -Headers @{"X-Api-Key"="***REMOVED-ROTATE***"} -Method GET
+Invoke-WebRequest -Uri "http://localhost:5287/api/v1/outbox/pending?consumer=notification-service" -Headers @{"X-Api-Key"="<INTER_SERVICE_API_KEY>"} -Method GET
 ```
 
 ## What I Need Help With

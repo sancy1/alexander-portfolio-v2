@@ -22,18 +22,12 @@ public class TokenBlacklistService : ITokenBlacklistService
 
     public async Task<bool> IsTokenBlacklistedAsync(string token)
     {
-        try
-        {
-            var tokenHash = ComputeHash(token);
-            var key = $"blacklist:{tokenHash}";
-            var result = await _redisCacheService.GetAsync<string>(key);
-            return result != null;
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Redis blacklist check failed - allowing request through");
-            return false;
-        }
+        // Exceptions propagate to the caller (JwtBlacklistMiddleware), which
+        // decides fail-open vs fail-closed based on endpoint sensitivity.
+        var tokenHash = ComputeHash(token);
+        var key = $"blacklist:{tokenHash}";
+        var result = await _redisCacheService.GetStrictAsync<string>(key);
+        return result != null;
     }
 
     public async Task BlacklistTokenAsync(string token)
@@ -48,6 +42,42 @@ public class TokenBlacklistService : ITokenBlacklistService
         catch (Exception ex)
         {
             _logger.LogError(ex, "Failed to blacklist token in Redis");
+        }
+    }
+
+    private static string UserRevocationKey(Guid userId) => $"user:tokensrevoked:{userId}";
+
+    public async Task RevokeUserTokensAsync(Guid userId)
+    {
+        try
+        {
+            // Store the revocation timestamp; any token issued before this is dead.
+            await _redisCacheService.SetAsync(UserRevocationKey(userId), DateTime.UtcNow.Ticks, _blacklistDuration);
+            _logger.LogInformation("All tokens revoked for user {UserId}", userId);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to revoke tokens for user {UserId}", userId);
+        }
+    }
+
+    public async Task<bool> IsUserTokenRevokedAsync(Guid userId, DateTime tokenIssuedAtUtc)
+    {
+        try
+        {
+            var ticks = await _redisCacheService.GetAsync<long>(UserRevocationKey(userId));
+            if (ticks == 0)
+            {
+                return false;
+            }
+
+            var revokedAt = new DateTime(ticks, DateTimeKind.Utc);
+            return tokenIssuedAtUtc < revokedAt;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "User token revocation check failed for {UserId}", userId);
+            return false;
         }
     }
 

@@ -433,13 +433,13 @@ All services should use the same API key for inter-service communication:
 
 env
 # Auth-Service .env
-InterService__ApiKey=***REMOVED-ROTATE***
+InterService__ApiKey=<INTER_SERVICE_API_KEY>
 
 # Notification-Service .env
-InterService__ApiKey=***REMOVED-ROTATE***
+InterService__ApiKey=<INTER_SERVICE_API_KEY>
 
 # Blog-Service .env (future)
-InterService__ApiKey=***REMOVED-ROTATE***
+InterService__ApiKey=<INTER_SERVICE_API_KEY>
 This ensures any service can authenticate with any other service.
 
 🎯 7. KEY PRINCIPLES TO REMEMBER

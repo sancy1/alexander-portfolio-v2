@@ -120,7 +120,12 @@ func main() {
 
 	// 10.1 Generic Outbox Ingestor Service (Polls all configured services for pending events)
 	// This replaces individual service-specific ingestors with a scalable generic solution
-	apiKey := cfg.AuthService.APIKey
+	// Prefer the per-service key (bound to "notification-service" identity on
+	// the producers); fall back to the legacy shared key during migration.
+	apiKey := os.Getenv("NOTIFICATION_SERVICE_API_KEY")
+	if apiKey == "" {
+		apiKey = cfg.AuthService.APIKey
+	}
 	if apiKey == "" {
 		apiKey = os.Getenv("InterService__ApiKey")
 	}

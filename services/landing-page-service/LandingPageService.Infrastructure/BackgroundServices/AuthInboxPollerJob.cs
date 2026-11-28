@@ -135,7 +135,10 @@ public sealed class AuthInboxPollerJob : BackgroundService
     private async Task FetchAndIngestAsync(IInboxProcessor inbox, IEventHandlerRegistry registry, CancellationToken ct)
     {
         var baseUrl = _configuration["NOTIFICATION_SERVICE_URL"];
-        var apiKey = Environment.GetEnvironmentVariable("INTER_SERVICE_API_KEY")
+        // Prefer the per-service key (bound to "landing-page-service" identity on
+        // notification-service); fall back to the legacy shared key during migration.
+        var apiKey = Environment.GetEnvironmentVariable("LANDING_SERVICE_API_KEY")
+            ?? Environment.GetEnvironmentVariable("INTER_SERVICE_API_KEY")
             ?? _configuration["InterService:ApiKey"];
 
         _logger.LogInformation(

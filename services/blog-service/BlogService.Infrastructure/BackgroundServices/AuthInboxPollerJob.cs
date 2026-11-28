@@ -137,12 +137,15 @@ public sealed class AuthInboxPollerJob : BackgroundService
 
     private async Task FetchAndIngestAsync(IInboxProcessor inbox, IEventHandlerRegistry registry, CancellationToken ct)
     {
-        var apiKey = Environment.GetEnvironmentVariable("INTER_SERVICE_API_KEY")
+        // Prefer the per-service key (bound to "blog-service" identity on auth-service);
+        // fall back to the legacy shared key during migration.
+        var apiKey = Environment.GetEnvironmentVariable("BLOG_SERVICE_API_KEY")
+            ?? Environment.GetEnvironmentVariable("INTER_SERVICE_API_KEY")
             ?? _configuration["InterService:ApiKey"];
 
         if (string.IsNullOrWhiteSpace(apiKey))
         {
-            _logger.LogWarning("INTER_SERVICE_API_KEY not configured; skipping auth outbox fetch.");
+            _logger.LogWarning("BLOG_SERVICE_API_KEY / INTER_SERVICE_API_KEY not configured; skipping auth outbox fetch.");
             return;
         }
 

@@ -23,6 +23,20 @@ public class InterServiceOutboxController : ControllerBase
     private readonly ILogger<InterServiceOutboxController> _logger;
     private readonly string _apiKey;
 
+    /// <summary>
+    /// Per-consumer API keys: env var name → consumer identity. A caller
+    /// presenting one of these keys is cryptographically bound to that consumer
+    /// identity — it cannot poll or ack as any other consumer.
+    /// </summary>
+    private static readonly (string EnvVar, string Consumer)[] ConsumerKeys =
+    {
+        ("INTER_SERVICE_API_KEY_NOTIFICATION", "notification-service"),
+        ("INTER_SERVICE_API_KEY_BLOG", "blog-service"),
+        ("INTER_SERVICE_API_KEY_LANDING", "landing-page-service"),
+    };
+
+    private readonly Dictionary<string, string> _consumerKeyMap = new(StringComparer.Ordinal);
+
     public InterServiceOutboxController(
         IOutboxRepository outboxRepository,
         IUnitOfWork unitOfWork,
@@ -38,6 +52,15 @@ public class InterServiceOutboxController : ControllerBase
             ? configuredKey
             : Environment.GetEnvironmentVariable("INTER_SERVICE_API_KEY")
                 ?? throw new InvalidOperationException("InterService:ApiKey (or INTER_SERVICE_API_KEY) must be configured.");
+
+        foreach (var (envVar, consumer) in ConsumerKeys)
+        {
+            var key = Environment.GetEnvironmentVariable(envVar);
+            if (!string.IsNullOrWhiteSpace(key))
+            {
+                _consumerKeyMap[key] = consumer;
+            }
+        }
     }
 
     /// <summary>
@@ -54,14 +77,56 @@ public class InterServiceOutboxController : ControllerBase
     private const int MaxAckBatchSize = 500;
     private const int MaxConsumerLength = 100;
 
-    private bool ValidateApiKey()
+    /// <summary>
+    /// Authenticates the caller and resolves its consumer identity.
+    /// Returns true when the presented key is valid. <paramref name="consumerIdentity"/>
+    /// is non-null when a per-consumer key was used (caller is bound to that identity);
+    /// null means the legacy shared key was used (consumer param validated by allowlist).
+    /// </summary>
+    private bool TryAuthenticate(out string? consumerIdentity)
     {
+        consumerIdentity = null;
         if (!Request.Headers.TryGetValue("X-Api-Key", out var extractedApiKey))
         {
             return false;
         }
 
-        return FixedTimeEquals(extractedApiKey.ToString(), _apiKey);
+        var presented = extractedApiKey.ToString();
+
+        // Per-consumer key: bind identity from the key itself.
+        foreach (var (key, consumer) in _consumerKeyMap)
+        {
+            if (FixedTimeEquals(presented, key))
+            {
+                consumerIdentity = consumer;
+                return true;
+            }
+        }
+
+        // Legacy shared key: identity resolved from the consumer parameter instead.
+        return FixedTimeEquals(presented, _apiKey);
+    }
+
+    /// <summary>
+    /// Enforces that a per-consumer-key caller may only act as its own identity.
+    /// Returns false (and writes 403) when the requested consumer mismatches.
+    /// </summary>
+    private bool EnforceConsumerIdentity(string? consumerIdentity, string? requestedConsumer)
+    {
+        if (consumerIdentity == null)
+        {
+            return true; // legacy shared key — allowlist check applies instead
+        }
+
+        if (!string.IsNullOrWhiteSpace(requestedConsumer) &&
+            !string.Equals(requestedConsumer, consumerIdentity, StringComparison.Ordinal))
+        {
+            _logger.LogWarning("Consumer identity mismatch: key bound to {Bound} attempted {Requested} from {RemoteIpAddress}",
+                consumerIdentity, requestedConsumer, HttpContext.Connection.RemoteIpAddress);
+            return false;
+        }
+
+        return true;
     }
 
     private static bool FixedTimeEquals(string a, string b)
@@ -99,7 +164,7 @@ public class InterServiceOutboxController : ControllerBase
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     public async Task<IActionResult> Status()
     {
-        if (!ValidateApiKey())
+        if (!TryAuthenticate(out _))
         {
             _logger.LogWarning("Unauthorized outbox status attempt from {RemoteIpAddress}", HttpContext.Connection.RemoteIpAddress);
             return Unauthorized(new { error = "Invalid or missing API key" });
@@ -119,11 +184,20 @@ public class InterServiceOutboxController : ControllerBase
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     public async Task<IActionResult> GetPending([FromQuery] int limit = 20, [FromQuery] string? consumer = null)
     {
-        if (!ValidateApiKey())
+        if (!TryAuthenticate(out var consumerIdentity))
         {
             _logger.LogWarning("Unauthorized outbox poll attempt from {RemoteIpAddress}", HttpContext.Connection.RemoteIpAddress);
             return Unauthorized(new { error = "Invalid or missing API key" });
         }
+
+        if (!EnforceConsumerIdentity(consumerIdentity, consumer))
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, new { error = "Consumer identity mismatch" });
+        }
+
+        // Per-consumer key callers are bound to their identity even when the
+        // consumer parameter is omitted.
+        consumer ??= consumerIdentity;
 
         if (limit < 1) limit = 1;
         if (limit > 100) limit = 100;
@@ -165,11 +239,20 @@ public class InterServiceOutboxController : ControllerBase
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     public async Task<IActionResult> Acknowledge([FromBody] AcknowledgeRequest request)
     {
-        if (!ValidateApiKey())
+        if (!TryAuthenticate(out var consumerIdentity))
         {
             _logger.LogWarning("Unauthorized outbox ack attempt from {RemoteIpAddress}", HttpContext.Connection.RemoteIpAddress);
             return Unauthorized(new { error = "Invalid or missing API key" });
         }
+
+        if (!EnforceConsumerIdentity(consumerIdentity, request.Consumer))
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, new { error = "Consumer identity mismatch" });
+        }
+
+        // Per-consumer key callers are bound to their identity even when the
+        // consumer field is omitted.
+        request.Consumer ??= consumerIdentity;
 
         if (request.MessageIds == null || !request.MessageIds.Any())
         {

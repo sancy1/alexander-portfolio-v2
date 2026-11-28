@@ -50,22 +50,25 @@ public sealed class EventsController : ControllerBase
         _logger = logger;
     }
 
-    private bool ValidateApiKey()
+    private bool ValidateApiKey(out string identity)
     {
+        identity = "";
         if (!Request.Headers.TryGetValue("X-Api-Key", out var extractedApiKey))
         {
             return false;
         }
 
-        var expected = Environment.GetEnvironmentVariable("INTER_SERVICE_API_KEY")
+        var legacyKey = Environment.GetEnvironmentVariable("INTER_SERVICE_API_KEY")
             ?? _configuration["InterService:ApiKey"];
-        if (string.IsNullOrWhiteSpace(expected))
+        if (string.IsNullOrWhiteSpace(legacyKey)
+            && string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("INTER_SERVICE_API_KEY_NOTIFICATION"))
+            && string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("INTER_SERVICE_API_KEY_AUTH")))
         {
-            _logger.LogError("InterService:ApiKey is not configured. All event ingest requests will be rejected.");
+            _logger.LogError("No inter-service API keys are configured. All event ingest requests will be rejected.");
             return false;
         }
 
-        return FixedTimeEquals(extractedApiKey.ToString(), expected);
+        return InterServiceAuth.TryAuthenticate(extractedApiKey.ToString(), legacyKey, out identity);
     }
 
     private static bool FixedTimeEquals(string a, string b)
@@ -88,10 +91,19 @@ public sealed class EventsController : ControllerBase
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     public async Task<IActionResult> Inbound(CancellationToken ct)
     {
-        if (!ValidateApiKey())
+        if (!ValidateApiKey(out var identity))
         {
             _logger.LogWarning("Unauthorized event ingest attempt from {RemoteIp}", HttpContext.Connection.RemoteIpAddress);
             return Unauthorized(new { error = "Invalid or missing API key" });
+        }
+
+        // Event ingest is reserved for producers (auth-service). Bound identities
+        // other than auth-service are rejected; the legacy shared key is accepted
+        // during migration.
+        if (identity.Length > 0 && identity != "auth-service")
+        {
+            _logger.LogWarning("Rejected event ingest from non-producer identity {Identity} ({RemoteIp})", identity, HttpContext.Connection.RemoteIpAddress);
+            return StatusCode(StatusCodes.Status403Forbidden, new { error = "Caller is not a registered event producer" });
         }
 
         string rawBody;

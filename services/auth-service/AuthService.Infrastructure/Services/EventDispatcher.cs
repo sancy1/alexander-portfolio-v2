@@ -136,6 +136,7 @@ public class EventDispatcher : IEventDispatcher
                 return await _retryPolicy.ExecuteAsync(async () =>
                 {
                     var reqMessage = CreateHttpRequest(route, payload);
+                    EnsureApiKeyHeader(reqMessage);
                     var res = await client.SendAsync(reqMessage, linkedCts.Token);
                     res.EnsureSuccessStatusCode(); // Ensures 5xx/4xx throw HttpRequestException so Polly retries
                     return res;
@@ -159,6 +160,27 @@ public class EventDispatcher : IEventDispatcher
         {
             _logger.LogError(ex, "❌ Error dispatching to {Service}", route.TargetService);
             return false;
+        }
+    }
+
+    /// <summary>
+    /// Ensures the request carries an inter-service API key. Route-configured
+    /// headers win; otherwise inject AUTH_SERVICE_API_KEY (bound to the
+    /// "auth-service" producer identity on receivers), falling back to the
+    /// legacy shared INTER_SERVICE_API_KEY during migration.
+    /// </summary>
+    private static void EnsureApiKeyHeader(HttpRequestMessage request)
+    {
+        if (request.Headers.Contains("X-Api-Key"))
+        {
+            return;
+        }
+
+        var key = Environment.GetEnvironmentVariable("AUTH_SERVICE_API_KEY")
+            ?? Environment.GetEnvironmentVariable("INTER_SERVICE_API_KEY");
+        if (!string.IsNullOrWhiteSpace(key))
+        {
+            request.Headers.TryAddWithoutValidation("X-Api-Key", key);
         }
     }
 

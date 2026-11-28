@@ -8,6 +8,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+	"github.com/sancy1/alexander-portfolio-v2/services/notification-service/internal/api/middleware"
 	"github.com/sancy1/alexander-portfolio-v2/services/notification-service/internal/domain/entities"
 	"github.com/sancy1/alexander-portfolio-v2/services/notification-service/pkg/logger"
 	"go.uber.org/zap"
@@ -66,7 +67,7 @@ type PendingResponse struct {
 
 // AckRequest represents the request to acknowledge messages
 type AckRequest struct {
-	Consumer   string      `json:"consumer" binding:"required"`
+	Consumer   string      `json:"consumer"`
 	MessageIds []uuid.UUID `json:"messageIds" binding:"required"`
 }
 
@@ -75,14 +76,33 @@ type AckResponse struct {
 	Acknowledged int `json:"acknowledged"`
 }
 
+// resolveConsumer binds the requested consumer to the authenticated caller
+// identity. Per-consumer keys are bound to their identity: a mismatch is
+// rejected, and an omitted consumer defaults to the bound identity.
+// Returns "" when the request must be rejected.
+func resolveConsumer(c *gin.Context, requested string) string {
+	identity := middleware.CallerIdentity(c)
+	if identity == "" {
+		return requested // legacy shared key — allowlist check applies downstream
+	}
+	if requested != "" && requested != identity {
+		logger.Warn("Consumer identity mismatch",
+			zap.String("bound", identity),
+			zap.String("requested", requested),
+			zap.String("client_ip", c.ClientIP()))
+		return ""
+	}
+	return identity
+}
+
 // GetPending handles GET /api/outbox/pending?consumer=X&limit=N
 // Returns pending messages for a specific consumer
 func (h *OutboxHandler) GetPending(c *gin.Context) {
-	consumerID := c.Query("consumer")
+	consumerID := resolveConsumer(c, c.Query("consumer"))
 	if consumerID == "" {
 		c.JSON(http.StatusBadRequest, gin.H{
 			"error":   "consumer_required",
-			"message": "consumer query parameter is required",
+			"message": "consumer query parameter is required and must match the caller identity",
 		})
 		return
 	}
@@ -164,7 +184,7 @@ func (h *OutboxHandler) Acknowledge(c *gin.Context) {
 		return
 	}
 
-	if !isAllowedConsumer(req.Consumer) {
+	if !isAllowedConsumer(req.Consumer) && middleware.CallerIdentity(c) == "" {
 		logger.Warn("Rejected outbox ack for unknown consumer",
 			zap.String("consumer", req.Consumer),
 			zap.String("client_ip", c.ClientIP()))
@@ -174,6 +194,17 @@ func (h *OutboxHandler) Acknowledge(c *gin.Context) {
 		})
 		return
 	}
+
+	// Bind consumer to the authenticated caller identity.
+	bound := resolveConsumer(c, req.Consumer)
+	if bound == "" {
+		c.JSON(http.StatusForbidden, gin.H{
+			"error":   "consumer_identity_mismatch",
+			"message": "Consumer does not match the caller identity",
+		})
+		return
+	}
+	req.Consumer = bound
 
 	acknowledged := 0
 	for _, messageID := range req.MessageIds {
@@ -200,11 +231,11 @@ func (h *OutboxHandler) Acknowledge(c *gin.Context) {
 // GetConsumerStatus handles GET /api/outbox/status?consumer=X
 // Returns processing status for a specific consumer
 func (h *OutboxHandler) GetConsumerStatus(c *gin.Context) {
-	consumerID := c.Query("consumer")
+	consumerID := resolveConsumer(c, c.Query("consumer"))
 	if consumerID == "" {
 		c.JSON(http.StatusBadRequest, gin.H{
 			"error":   "consumer_required",
-			"message": "consumer query parameter is required",
+			"message": "consumer query parameter is required and must match the caller identity",
 		})
 		return
 	}

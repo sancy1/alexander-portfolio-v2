@@ -11,7 +11,34 @@ import (
 	"go.uber.org/zap"
 )
 
-// APIKeyAuth validates the X-Api-Key header for inter-service communication
+// callerIdentityKey is the gin context key holding the authenticated caller's
+// service identity ("" for the legacy shared key).
+const callerIdentityKey = "callerIdentity"
+
+// CallerIdentity returns the service identity bound to the presented API key,
+// or "" when the legacy shared INTER_SERVICE_API_KEY was used.
+func CallerIdentity(c *gin.Context) string {
+	if v, ok := c.Get(callerIdentityKey); ok {
+		if s, ok := v.(string); ok {
+			return s
+		}
+	}
+	return ""
+}
+
+// perConsumerKeys maps env var → caller identity. A caller presenting one of
+// these keys is cryptographically bound to that identity.
+var perConsumerKeys = []struct {
+	envVar   string
+	identity string
+}{
+	{"INTER_SERVICE_API_KEY_LANDING", "landing-page-service"},
+	{"INTER_SERVICE_API_KEY_AUTH", "auth-service"},
+	{"INTER_SERVICE_API_KEY_BLOG", "blog-service"},
+}
+
+// APIKeyAuth validates the X-Api-Key header for inter-service communication.
+// Supports per-consumer keys (bound identity) plus the legacy shared key.
 func APIKeyAuth() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		apiKey := c.GetHeader("X-Api-Key")
@@ -22,6 +49,19 @@ func APIKeyAuth() gin.HandlerFunc {
 			})
 			c.Abort()
 			return
+		}
+
+		// Per-consumer keys first: bind identity from the key itself.
+		for _, pk := range perConsumerKeys {
+			expected := os.Getenv(pk.envVar)
+			if expected == "" {
+				continue
+			}
+			if subtle.ConstantTimeCompare([]byte(apiKey), []byte(expected)) == 1 {
+				c.Set(callerIdentityKey, pk.identity)
+				c.Next()
+				return
+			}
 		}
 
 		// Get expected API key from environment
@@ -49,6 +89,7 @@ func APIKeyAuth() gin.HandlerFunc {
 			return
 		}
 
+		c.Set(callerIdentityKey, "")
 		c.Next()
 	}
 }

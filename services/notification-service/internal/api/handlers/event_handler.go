@@ -7,6 +7,7 @@ import (
 	"net/http"
 
 	"github.com/gin-gonic/gin"
+	"github.com/sancy1/alexander-portfolio-v2/services/notification-service/internal/api/middleware"
 	"github.com/sancy1/alexander-portfolio-v2/services/notification-service/internal/application/dto"
 	"github.com/sancy1/alexander-portfolio-v2/services/notification-service/pkg/logger"
 	"go.uber.org/zap"
@@ -64,6 +65,17 @@ func NewEventIngestHandler(processor EventProcessor) *IngestRequestHandler {
 // @Failure 500 {object} map[string]string
 // @Router /api/v1/events/ingest [post]
 func (h *IngestRequestHandler) Ingest(c *gin.Context) {
+	// Event ingest is reserved for producers (auth-service). Per-consumer keys
+	// are bound to their identity; the legacy shared key is accepted during
+	// migration. Any other bound identity is rejected.
+	if identity := middleware.CallerIdentity(c); identity != "" && identity != "auth-service" {
+		logger.Warn("Rejected event ingest from non-producer identity",
+			zap.String("identity", identity),
+			zap.String("client_ip", c.ClientIP()))
+		c.JSON(http.StatusForbidden, gin.H{"error": "forbidden", "message": "Caller is not a registered event producer"})
+		return
+	}
+
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxIngestBodyBytes)
 
 	var envelope dto.EventEnvelope

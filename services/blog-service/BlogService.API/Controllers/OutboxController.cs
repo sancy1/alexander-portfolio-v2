@@ -44,22 +44,37 @@ public sealed class OutboxController : ControllerBase
         _logger = logger;
     }
 
-    private bool ValidateApiKey()
+    private string? GetLegacyApiKey()
     {
+        var configured = Environment.GetEnvironmentVariable("INTER_SERVICE_API_KEY")
+            ?? _configuration["InterService:ApiKey"];
+        return string.IsNullOrWhiteSpace(configured) ? null : configured;
+    }
+
+    private bool ValidateApiKey(out string identity)
+    {
+        identity = "";
         if (!Request.Headers.TryGetValue("X-Api-Key", out var extractedApiKey))
         {
             return false;
         }
 
-        var expected = Environment.GetEnvironmentVariable("INTER_SERVICE_API_KEY")
-            ?? _configuration["InterService:ApiKey"];
-        if (string.IsNullOrWhiteSpace(expected))
+        var legacyKey = GetLegacyApiKey();
+        if (legacyKey == null && !HasAnyConsumerKey())
         {
-            _logger.LogError("InterService:ApiKey is not configured. All outbox requests will be rejected.");
+            _logger.LogError("No inter-service API keys are configured. All outbox requests will be rejected.");
             return false;
         }
 
-        return FixedTimeEquals(extractedApiKey.ToString(), expected);
+        return InterServiceAuth.TryAuthenticate(extractedApiKey.ToString(), legacyKey, out identity);
+    }
+
+    private static bool HasAnyConsumerKey()
+    {
+        return !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("INTER_SERVICE_API_KEY_NOTIFICATION"))
+            || !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("INTER_SERVICE_API_KEY_AUTH"))
+            || !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("INTER_SERVICE_API_KEY_BLOG"))
+            || !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("INTER_SERVICE_API_KEY_LANDING"));
     }
 
     private static bool FixedTimeEquals(string a, string b)
@@ -104,7 +119,7 @@ public sealed class OutboxController : ControllerBase
         [FromQuery] int limit = 20,
         CancellationToken ct = default)
     {
-        if (!ValidateApiKey())
+        if (!ValidateApiKey(out var identity))
         {
             _logger.LogWarning("Unauthorized outbox poll attempt from {RemoteIpAddress}", HttpContext.Connection.RemoteIpAddress);
             return Unauthorized(new { error = "Invalid or missing API key" });
@@ -112,6 +127,14 @@ public sealed class OutboxController : ControllerBase
 
         // Cap limit to prevent data dump / DoS
         limit = Math.Clamp(limit, 1, 100);
+
+        // Bind consumer to the authenticated caller identity.
+        consumer = InterServiceAuth.BindConsumer(identity, consumer);
+        if (string.IsNullOrWhiteSpace(consumer))
+        {
+            _logger.LogWarning("Rejected outbox poll: consumer identity mismatch {Consumer} from {RemoteIpAddress}", consumer, HttpContext.Connection.RemoteIpAddress);
+            return StatusCode(StatusCodes.Status403Forbidden, new { error = "Consumer identity mismatch" });
+        }
 
         if (!IsAllowedConsumer(consumer))
         {
@@ -149,11 +172,20 @@ public sealed class OutboxController : ControllerBase
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     public async Task<IActionResult> Acknowledge([FromBody] AcknowledgeRequest request, CancellationToken ct = default)
     {
-        if (!ValidateApiKey())
+        if (!ValidateApiKey(out var identity))
         {
             _logger.LogWarning("Unauthorized outbox ack attempt from {RemoteIpAddress}", HttpContext.Connection.RemoteIpAddress);
             return Unauthorized(new { error = "Invalid or missing API key" });
         }
+
+        // Bind consumer to the authenticated caller identity.
+        var boundConsumer = InterServiceAuth.BindConsumer(identity, request.Consumer);
+        if (string.IsNullOrWhiteSpace(boundConsumer))
+        {
+            _logger.LogWarning("Rejected outbox ack: consumer identity mismatch {Consumer} from {RemoteIpAddress}", request.Consumer, HttpContext.Connection.RemoteIpAddress);
+            return StatusCode(StatusCodes.Status403Forbidden, new { error = "Consumer identity mismatch" });
+        }
+        request.Consumer = boundConsumer;
 
         if (request.MessageIds is null || request.MessageIds.Count == 0)
         {
@@ -234,10 +266,17 @@ public sealed class OutboxController : ControllerBase
         [FromQuery] string consumer = "default",
         CancellationToken ct = default)
     {
-        if (!ValidateApiKey())
+        if (!ValidateApiKey(out var identity))
         {
             _logger.LogWarning("Unauthorized outbox status attempt from {RemoteIpAddress}", HttpContext.Connection.RemoteIpAddress);
             return Unauthorized(new { error = "Invalid or missing API key" });
+        }
+
+        // Bind consumer to the authenticated caller identity.
+        consumer = InterServiceAuth.BindConsumer(identity, consumer);
+        if (string.IsNullOrWhiteSpace(consumer))
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, new { error = "Consumer identity mismatch" });
         }
 
         if (!IsAllowedConsumer(consumer))

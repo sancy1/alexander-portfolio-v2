@@ -26,6 +26,24 @@ type OutboxHandler struct {
 	repo OutboxRepositoryInterface
 }
 
+// allowedConsumers is the trust boundary for the consumer identifier: only
+// registered downstream services may poll or ack, preventing one consumer
+// from impersonating another and suppressing its event delivery.
+var allowedConsumers = map[string]struct{}{
+	"landing-page-service": {},
+}
+
+const maxAckBatchSize = 500
+const maxConsumerLength = 100
+
+func isAllowedConsumer(consumer string) bool {
+	if len(consumer) > maxConsumerLength {
+		return false
+	}
+	_, ok := allowedConsumers[consumer]
+	return ok
+}
+
 // NewOutboxHandler creates a new outbox handler
 func NewOutboxHandler(repo OutboxRepositoryInterface) *OutboxHandler {
 	return &OutboxHandler{repo: repo}
@@ -65,6 +83,16 @@ func (h *OutboxHandler) GetPending(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{
 			"error":   "consumer_required",
 			"message": "consumer query parameter is required",
+		})
+		return
+	}
+	if !isAllowedConsumer(consumerID) {
+		logger.Warn("Rejected outbox poll for unknown consumer",
+			zap.String("consumer", consumerID),
+			zap.String("client_ip", c.ClientIP()))
+		c.JSON(http.StatusBadRequest, gin.H{
+			"error":   "unknown_consumer",
+			"message": "Unknown consumer",
 		})
 		return
 	}
@@ -128,6 +156,25 @@ func (h *OutboxHandler) Acknowledge(c *gin.Context) {
 		return
 	}
 
+	if len(req.MessageIds) > maxAckBatchSize {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"error":   "batch_too_large",
+			"message": "messageIds cannot exceed 500 per request",
+		})
+		return
+	}
+
+	if !isAllowedConsumer(req.Consumer) {
+		logger.Warn("Rejected outbox ack for unknown consumer",
+			zap.String("consumer", req.Consumer),
+			zap.String("client_ip", c.ClientIP()))
+		c.JSON(http.StatusBadRequest, gin.H{
+			"error":   "unknown_consumer",
+			"message": "Unknown consumer",
+		})
+		return
+	}
+
 	acknowledged := 0
 	for _, messageID := range req.MessageIds {
 		err := h.repo.MarkAsProcessedForConsumer(c.Request.Context(), messageID, req.Consumer)
@@ -158,6 +205,13 @@ func (h *OutboxHandler) GetConsumerStatus(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{
 			"error":   "consumer_required",
 			"message": "consumer query parameter is required",
+		})
+		return
+	}
+	if !isAllowedConsumer(consumerID) {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"error":   "unknown_consumer",
+			"message": "Unknown consumer",
 		})
 		return
 	}

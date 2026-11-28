@@ -1,0 +1,352 @@
+// File: BlogService.API/Controllers/InternalController.cs
+// layer:    API / Controllers
+// purpose:  Service-to-service endpoints for AI Studio (S10).
+//           Auth: X-Api-Key bound to the ai-studio consumer identity (per-consumer
+//           keys from P4) or the legacy shared key during migration.
+//           Restricted to /internal/v1/* — never exposed on public routes.
+// spec:     BLOG_AI_IMPLEMENTATION_PLAN.md S10; v2.1 Appendix B draft payload.
+
+using System.Text.Json;
+using BlogService.Application.Interfaces;
+using BlogService.Application.Interfaces.Messaging;
+using BlogService.Domain.Entities;
+using BlogService.Infrastructure.Persistence;
+using BlogService.Infrastructure.Resilience;
+using BlogService.Infrastructure.Services;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+
+namespace BlogService.API.Controllers;
+
+/// <summary>
+/// Internal API consumed by ai-studio. Every endpoint requires a valid
+/// inter-service API key; bound identities must be "ai-studio" (the legacy
+/// shared key is accepted during migration).
+/// </summary>
+[ApiController]
+[Route("internal/v1")]
+[Produces("application/json")]
+public sealed class InternalController : ControllerBase
+{
+    private readonly AppDbContext _db;
+    private readonly PostService _posts;
+    private readonly IContentSanitizer _sanitizer;
+    private readonly IOutboxEmitter _outbox;
+    private readonly IConfiguration _configuration;
+    private readonly ILogger<InternalController> _logger;
+
+    public InternalController(
+        AppDbContext db,
+        PostService posts,
+        IContentSanitizer sanitizer,
+        IOutboxEmitter outbox,
+        IConfiguration configuration,
+        ILogger<InternalController> logger)
+    {
+        _db = db;
+        _posts = posts;
+        _sanitizer = sanitizer;
+        _outbox = outbox;
+        _configuration = configuration;
+        _logger = logger;
+    }
+
+    /// <summary>
+    /// Authenticate the caller. Returns the bound consumer identity, or null
+    /// when the key is missing/invalid/not ai-studio.
+    /// </summary>
+    private string? AuthenticateCaller()
+    {
+        if (!Request.Headers.TryGetValue("X-Api-Key", out var extracted))
+        {
+            return null;
+        }
+
+        var legacyKey = Environment.GetEnvironmentVariable("INTER_SERVICE_API_KEY")
+            ?? _configuration["InterService:ApiKey"];
+
+        if (string.IsNullOrWhiteSpace(legacyKey)
+            && string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("INTER_SERVICE_API_KEY_AI"))
+            && string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("INTER_SERVICE_API_KEY_NOTIFICATION"))
+            && string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("INTER_SERVICE_API_KEY_AUTH"))
+            && string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("INTER_SERVICE_API_KEY_BLOG"))
+            && string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("INTER_SERVICE_API_KEY_LANDING")))
+        {
+            _logger.LogError("No inter-service API keys configured; internal endpoints will reject all callers.");
+            return null;
+        }
+
+        if (!InterServiceAuth.TryAuthenticate(extracted.ToString(), legacyKey, out var identity))
+        {
+            return null;
+        }
+
+        // Bound identities must be ai-studio; empty identity = legacy shared key (migration).
+        if (identity.Length > 0 && identity != "ai-studio")
+        {
+            return null;
+        }
+
+        return identity.Length > 0 ? identity : "ai-studio";
+    }
+
+    /// <summary>
+    /// GET /internal/v1/content/{postId}?user_id={guid}
+    /// Published posts are returned to any authorised caller; drafts/scheduled
+    /// are returned only when user_id matches the author AND the member exists.
+    /// </summary>
+    [HttpGet("content/{postId:guid}")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> GetContent(Guid postId, [FromQuery] Guid? userId, CancellationToken ct)
+    {
+        if (AuthenticateCaller() is null)
+        {
+            return Unauthorized(new { error = "Invalid or missing API key" });
+        }
+
+        var post = await _db.Posts.AsNoTracking()
+            .Include(p => p.Category)
+            .FirstOrDefaultAsync(p => p.Id == postId && !p.IsDeleted, ct);
+        if (post is null) return NotFound();
+
+        if (post.Status == PostStatus.Published)
+        {
+            return Ok(ToContent(post));
+        }
+
+        // Non-published: requester must own the post and be a known member.
+        if (userId is null || userId.Value != post.AuthorId)
+        {
+            return StatusCode(StatusCodes.Status403Forbidden,
+                new { error = "Draft content is only visible to its author" });
+        }
+
+        var memberExists = await _db.BlogMembers.AsNoTracking()
+            .AnyAsync(m => m.Id == post.AuthorId && m.Status == "active", ct);
+        if (!memberExists)
+        {
+            return StatusCode(StatusCodes.Status403Forbidden,
+                new { error = "Author member record not active" });
+        }
+
+        return Ok(ToContent(post));
+    }
+
+    /// <summary>
+    /// POST /internal/v1/drafts — idempotent draft creation (v2.1 Appendix B).
+    /// Idempotency key = job_id: a repeated job_id returns the existing post.
+    /// </summary>
+    [HttpPost("drafts")]
+    [ProducesResponseType(StatusCodes.Status201Created)]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    public async Task<IActionResult> CreateDraft([FromBody] JsonElement body, CancellationToken ct)
+    {
+        if (AuthenticateCaller() is null)
+        {
+            return Unauthorized(new { error = "Invalid or missing API key" });
+        }
+
+        // ---- Parse Appendix B payload (defensive: camelCase + snake_case) ----
+        var root = body;
+        var jobId = ReadGuid(root, "job_id", "jobId");
+        var userId = ReadGuid(root, "user_id", "userId");
+        var origin = ReadString(root, "origin") ?? PostOrigin.AiAssisted;
+
+        if (jobId is null || userId is null)
+        {
+            return BadRequest(new { error = "job_id and user_id are required" });
+        }
+        if (origin is not (PostOrigin.AiAssisted or PostOrigin.Autonomous or PostOrigin.Imported))
+        {
+            return BadRequest(new { error = $"Invalid origin '{origin}'" });
+        }
+
+        var result = ReadObject(root, "result") ?? root;
+        var title = ReadString(result, "title");
+        var bodyHtml = ReadString(result, "body_html", "bodyHtml", "html", "content");
+        var bodyMarkdown = ReadString(result, "body_markdown", "bodyMarkdown", "markdown");
+        var excerpt = ReadString(result, "excerpt", "summary");
+
+        if (string.IsNullOrWhiteSpace(title))
+        {
+            return BadRequest(new { error = "result.title is required" });
+        }
+
+        // Author must be a known active member — blog never trusts arbitrary user ids.
+        var member = await _db.BlogMembers.AsNoTracking()
+            .FirstOrDefaultAsync(m => m.Id == userId.Value && m.Status == "active", ct);
+        if (member is null)
+        {
+            return BadRequest(new { error = "user_id does not match an active blog member" });
+        }
+
+        // ---- Idempotency: job_id already produced a post? ----
+        var existingPostId = await _db.PostVersions.AsNoTracking()
+            .Where(v => v.JobId == jobId.Value)
+            .Join(_db.Posts, v => v.PostId, p => p.Id, (v, p) => (Guid?)p.Id)
+            .FirstOrDefaultAsync(ct);
+        if (existingPostId is not null)
+        {
+            var existing = await _db.Posts.AsNoTracking()
+                .FirstAsync(p => p.Id == existingPostId.Value, ct);
+            return Ok(new { post_id = existing.Id, status = existing.Status, duplicate = true });
+        }
+
+        // ---- Create draft (sanitized, versioned, outbox event) ----
+        var sanitizedHtml = _sanitizer.SanitizeHtml(bodyHtml);
+        var post = new Post
+        {
+            AuthorId = userId.Value,
+            Title = title.Trim(),
+            Excerpt = excerpt,
+            BodyHtml = sanitizedHtml,
+            BodyMarkdown = bodyMarkdown,
+            Status = PostStatus.Draft,
+            Origin = origin,
+            CreatedAt = DateTime.UtcNow
+        };
+        post.BodyText = _sanitizer.ExtractText(sanitizedHtml);
+        var words = (post.BodyText ?? string.Empty)
+            .Split(' ', StringSplitOptions.RemoveEmptyEntries).Length;
+        post.WordCount = words;
+        post.ReadMinutes = Math.Max(1, (int)Math.Ceiling(words / 200.0));
+        post.Slug = await GenerateUniqueSlugAsync(post.Title, post.Id, ct);
+
+        await _db.Database.ExecuteInResilientTransactionAsync(async () =>
+        {
+            _db.Posts.Add(post);
+            await _db.SaveChangesAsync(ct);
+
+            var nextNumber = await _db.PostVersions
+                .Where(v => v.PostId == post.Id)
+                .MaxAsync(v => (int?)v.VersionNumber, ct) ?? 0;
+            _db.PostVersions.Add(new PostVersion
+            {
+                PostId = post.Id,
+                VersionNumber = nextNumber + 1,
+                Title = post.Title,
+                BodyHtml = post.BodyHtml,
+                BodyMarkdown = post.BodyMarkdown,
+                Excerpt = post.Excerpt,
+                Actor = "ai",
+                ChangeSummary = "AI-generated draft",
+                JobId = jobId.Value,
+                CreatedAt = DateTime.UtcNow
+            });
+
+            await _outbox.EmitAsync(
+                post.AuthorId, "user", "blog.post.created", "blog.post.created",
+                new { postId = post.Id, authorId = post.AuthorId, title = post.Title, slug = post.Slug, status = post.Status, origin = post.Origin, jobId = jobId.Value },
+                ct: ct);
+            await _db.SaveChangesAsync(ct);
+        }, ct);
+
+        _logger.LogInformation("AI draft {PostId} created for user {UserId} (job {JobId})", post.Id, userId, jobId);
+        return StatusCode(StatusCodes.Status201Created, new { post_id = post.Id, status = post.Status });
+    }
+
+    /// <summary>GET /internal/v1/posts/{id}/status — reconciliation for AI jobs.</summary>
+    [HttpGet("posts/{id:guid}/status")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> GetStatus(Guid id, CancellationToken ct)
+    {
+        if (AuthenticateCaller() is null)
+        {
+            return Unauthorized(new { error = "Invalid or missing API key" });
+        }
+
+        var post = await _db.Posts.AsNoTracking()
+            .Where(p => p.Id == id && !p.IsDeleted)
+            .Select(p => new { p.Id, p.Status, p.Slug, p.UpdatedAt })
+            .FirstOrDefaultAsync(ct);
+        if (post is null) return NotFound();
+
+        return Ok(new { post_id = post.Id, status = post.Status, slug = post.Slug, updated_at = post.UpdatedAt });
+    }
+
+    // ---- helpers ----
+
+    private static object ToContent(Post p) => new
+    {
+        post_id = p.Id,
+        title = p.Title,
+        slug = p.Slug,
+        excerpt = p.Excerpt,
+        body_html = p.BodyHtml,
+        body_markdown = p.BodyMarkdown,
+        status = p.Status,
+        origin = p.Origin,
+        category_id = p.CategoryId,
+        category = p.Category?.Name,
+        word_count = p.WordCount,
+        read_minutes = p.ReadMinutes,
+        published_at = p.PublishedAt,
+        updated_at = p.UpdatedAt
+    };
+
+    private async Task<string> GenerateUniqueSlugAsync(string title, Guid postId, CancellationToken ct)
+    {
+        var lowered = title.Trim().ToLowerInvariant();
+        var slug = System.Text.RegularExpressions.Regex.Replace(lowered, "[^a-z0-9]+", "-").Trim('-');
+        if (slug.Length > 350) slug = slug[..350].TrimEnd('-');
+        if (string.IsNullOrEmpty(slug)) slug = "post";
+
+        var candidate = slug;
+        var suffix = 2;
+        while (await _db.Posts.AnyAsync(p => p.Slug == candidate && !p.IsDeleted && p.Id != postId, ct))
+        {
+            var suffixText = $"-{suffix++}";
+            candidate = slug.Length + suffixText.Length <= 350
+                ? slug + suffixText
+                : slug[..(350 - suffixText.Length)] + suffixText;
+        }
+        return candidate;
+    }
+
+    private static string? ReadString(JsonElement el, params string[] names)
+    {
+        foreach (var name in names)
+        {
+            if (el.ValueKind == JsonValueKind.Object
+                && el.TryGetProperty(name, out var prop)
+                && prop.ValueKind == JsonValueKind.String)
+            {
+                var s = prop.GetString();
+                if (!string.IsNullOrWhiteSpace(s)) return s;
+            }
+        }
+        return null;
+    }
+
+    private static Guid? ReadGuid(JsonElement el, params string[] names)
+    {
+        foreach (var name in names)
+        {
+            if (el.ValueKind == JsonValueKind.Object
+                && el.TryGetProperty(name, out var prop))
+            {
+                if (prop.ValueKind == JsonValueKind.String
+                    && Guid.TryParse(prop.GetString(), out var g)) return g;
+            }
+        }
+        return null;
+    }
+
+    private static JsonElement? ReadObject(JsonElement el, string name)
+    {
+        if (el.ValueKind == JsonValueKind.Object
+            && el.TryGetProperty(name, out var prop)
+            && prop.ValueKind == JsonValueKind.Object)
+        {
+            return prop;
+        }
+        return null;
+    }
+}

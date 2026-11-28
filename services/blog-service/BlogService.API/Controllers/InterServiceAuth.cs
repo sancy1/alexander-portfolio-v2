@@ -21,6 +21,7 @@ public static class InterServiceAuth
         ("INTER_SERVICE_API_KEY_AUTH", "auth-service"),
         ("INTER_SERVICE_API_KEY_BLOG", "blog-service"),
         ("INTER_SERVICE_API_KEY_LANDING", "landing-page-service"),
+        ("INTER_SERVICE_API_KEY_AI", "ai-studio"),
     };
 
     /// <summary>

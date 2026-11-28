@@ -61,3 +61,35 @@ public sealed class ContentSanitizerTests
         _s.ExtractText(null).Should().BeEmpty();
     }
 }
+
+public sealed class TocExtractionTests
+{
+    [Fact]
+    public void Extracts_H2_And_H3_Only()
+    {
+        var html = "<h1>Title</h1><h2>Section A</h2><p>x</p><h3>Sub A1</h3><h4>Deep</h4><h2>Section B</h2>";
+        var toc = BlogService.Infrastructure.Services.PostService.ExtractToc(html);
+        toc.Should().HaveCount(3);
+        toc[0].Level.Should().Be(2);
+        toc[0].Text.Should().Be("Section A");
+        toc[1].Level.Should().Be(3);
+        toc[1].Text.Should().Be("Sub A1");
+        toc[2].Text.Should().Be("Section B");
+    }
+
+    [Fact]
+    public void Strips_Inline_Tags_And_Decodes_Entities()
+    {
+        var html = "<h2>Part <em>One</em> &amp; Two</h2>";
+        var toc = BlogService.Infrastructure.Services.PostService.ExtractToc(html);
+        toc.Should().ContainSingle();
+        toc[0].Text.Should().Be("Part One & Two");
+    }
+
+    [Fact]
+    public void Empty_Body_Yields_Empty_Toc()
+    {
+        BlogService.Infrastructure.Services.PostService.ExtractToc(null).Should().BeEmpty();
+        BlogService.Infrastructure.Services.PostService.ExtractToc("<p>no headings</p>").Should().BeEmpty();
+    }
+}

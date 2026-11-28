@@ -170,6 +170,20 @@ public sealed class PostService
         var from = post.Status;
         var to = PostStatusMachine.EnsureTransition(from, targetStatus);
 
+        // Publish payload needs category + tags (v2.1 §3.2 contract).
+        string? categoryName = null;
+        List<string> tagNames = new();
+        if (to == PostStatus.Published)
+        {
+            categoryName = post.CategoryId is null ? null
+                : await _db.Categories.Where(c => c.Id == post.CategoryId)
+                    .Select(c => c.Name).FirstOrDefaultAsync(ct);
+            tagNames = await _db.PostTags
+                .Where(pt => pt.PostId == post.Id)
+                .Join(_db.Tags, pt => pt.TagId, t => t.Id, (pt, t) => t.Name)
+                .ToListAsync(ct);
+        }
+
         post.Status = to;
         if (to == PostStatus.Published && post.PublishedAt is null)
         {
@@ -194,19 +208,39 @@ public sealed class PostService
         await _db.Database.ExecuteInResilientTransactionAsync(async () =>
         {
             await _db.SaveChangesAsync(ct);
-            await _outbox.EmitAsync(
-                post.AuthorId, "user", "blog.post.updated", "blog.post.updated",
-                new
-                {
-                    postId = post.Id,
-                    authorId = post.AuthorId,
-                    title = post.Title,
-                    slug = post.Slug,
-                    status = post.Status,
-                    fromStatus = from,
-                    publishedAt = post.PublishedAt
-                },
-                ct: ct);
+            // Publish is its own event type (S09); other transitions stay blog.post.updated.
+            if (to == PostStatus.Published)
+            {
+                await _outbox.EmitAsync(
+                    post.AuthorId, "user", "blog.post.published", "blog.post.published",
+                    new
+                    {
+                        postId = post.Id,
+                        title = post.Title,
+                        slug = post.Slug,
+                        authorId = post.AuthorId,
+                        category = categoryName,
+                        tags = tagNames,
+                        publishedAt = post.PublishedAt
+                    },
+                    ct: ct);
+            }
+            else
+            {
+                await _outbox.EmitAsync(
+                    post.AuthorId, "user", "blog.post.updated", "blog.post.updated",
+                    new
+                    {
+                        postId = post.Id,
+                        authorId = post.AuthorId,
+                        title = post.Title,
+                        slug = post.Slug,
+                        status = post.Status,
+                        fromStatus = from,
+                        publishedAt = post.PublishedAt
+                    },
+                    ct: ct);
+            }
             await _db.SaveChangesAsync(ct);
         }, ct);
 
@@ -226,6 +260,80 @@ public sealed class PostService
             .OrderByDescending(p => p.UpdatedAt ?? p.CreatedAt)
             .Take(Math.Clamp(limit, 1, 100))
             .ToListAsync(ct);
+
+    // ---- public reads (S09) ----
+
+    /// <summary>Paginated public list — published posts only, newest first.</summary>
+    public async Task<(IReadOnlyList<Post> Items, int Total)> ListPublishedAsync(
+        int page, int pageSize, Guid? categoryId, Guid? tagId, CancellationToken ct = default)
+    {
+        page = Math.Max(1, page);
+        pageSize = Math.Clamp(pageSize, 1, 50);
+
+        var query = _db.Posts.AsNoTracking()
+            .Include(p => p.Category)
+            .Where(p => p.Status == PostStatus.Published && !p.IsDeleted);
+
+        if (categoryId is not null)
+        {
+            query = query.Where(p => p.CategoryId == categoryId);
+        }
+        if (tagId is not null)
+        {
+            query = query.Where(p => p.PostTags.Any(pt => pt.TagId == tagId));
+        }
+
+        var total = await query.CountAsync(ct);
+        var items = await query
+            .OrderByDescending(p => p.PublishedAt)
+            .Skip((page - 1) * pageSize)
+            .Take(pageSize)
+            .ToListAsync(ct);
+
+        return (items, total);
+    }
+
+    /// <summary>Public article by slug — published only. Includes author member + TOC headings.</summary>
+    public async Task<(Post Post, BlogMember? Author, IReadOnlyList<HeadingItem> Toc)?> GetPublishedBySlugAsync(
+        string slug, CancellationToken ct = default)
+    {
+        var post = await _db.Posts.AsNoTracking()
+            .Include(p => p.Category)
+            .FirstOrDefaultAsync(p => p.Slug == slug && p.Status == PostStatus.Published && !p.IsDeleted, ct);
+        if (post is null) return null;
+
+        var author = await _db.BlogMembers.AsNoTracking()
+            .FirstOrDefaultAsync(m => m.Id == post.AuthorId, ct);
+
+        return (post, author, ExtractToc(post.BodyHtml));
+    }
+
+    /// <summary>Extract h2/h3 headings for the table of contents.</summary>
+    public static IReadOnlyList<HeadingItem> ExtractToc(string? bodyHtml)
+    {
+        var items = new List<HeadingItem>();
+        if (string.IsNullOrWhiteSpace(bodyHtml)) return items;
+
+        var matches = System.Text.RegularExpressions.Regex.Matches(
+            bodyHtml, @"<h([23])[^>]*>(.*?)</h\1>",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase
+            | System.Text.RegularExpressions.RegexOptions.Singleline);
+
+        foreach (System.Text.RegularExpressions.Match m in matches)
+        {
+            var level = int.Parse(m.Groups[1].Value);
+            var text = System.Text.RegularExpressions.Regex.Replace(m.Groups[2].Value, "<[^>]+>", "");
+            text = System.Net.WebUtility.HtmlDecode(text).Trim();
+            if (!string.IsNullOrEmpty(text))
+            {
+                items.Add(new HeadingItem(level, text));
+            }
+        }
+        return items;
+    }
+
+    /// <summary>TOC entry: heading level (2|3) + text.</summary>
+    public sealed record HeadingItem(int Level, string Text);
 
     // ---- helpers ----
 

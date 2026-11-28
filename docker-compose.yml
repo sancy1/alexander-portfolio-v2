@@ -225,7 +225,7 @@ services:
     environment:
       - AUTH_SERVICE_HOST=portfolio-auth-service
       - NOTIFICATION_SERVICE_HOST=portfolio-notification-service
-      - GATEWAY_SECRET=${GATEWAY_SECRET:-default-secret-change-me}
+      - GATEWAY_SECRET=${GATEWAY_SECRET}
     depends_on:
       - auth-service
       - notification-service
@@ -262,6 +262,12 @@ services:
       - GOOGLE_CLIENT_SECRET=${GOOGLE_CLIENT_SECRET}
       - GITHUB_CLIENT_ID=${GITHUB_CLIENT_ID}
       - GITHUB_CLIENT_SECRET=${GITHUB_CLIENT_SECRET}
+      # Inter-service auth: legacy shared key + per-consumer keys
+      - INTER_SERVICE_API_KEY=${INTER_SERVICE_API_KEY}
+      - INTER_SERVICE_API_KEY_NOTIFICATION=${INTER_SERVICE_API_KEY_NOTIFICATION}
+      - INTER_SERVICE_API_KEY_BLOG=${INTER_SERVICE_API_KEY_BLOG}
+      - INTER_SERVICE_API_KEY_LANDING=${INTER_SERVICE_API_KEY_LANDING}
+      - AUTH_SERVICE_API_KEY=${AUTH_SERVICE_API_KEY}
     ports:
       - "8080:8080"
     networks:
@@ -301,6 +307,13 @@ services:
       # Swagger Configuration
       - SWAGGER_ADMIN_USER=${SWAGGER_ADMIN_USER:-admin}
       - SWAGGER_ADMIN_PASSWORD=${SWAGGER_ADMIN_PASSWORD}
+      # Inter-service auth: legacy shared key + per-consumer keys
+      - INTER_SERVICE_API_KEY=${INTER_SERVICE_API_KEY}
+      - INTER_SERVICE_API_KEY_NOTIFICATION=${NOTIFICATION_SERVICE_API_KEY}
+      - INTER_SERVICE_API_KEY_AUTH=${AUTH_SERVICE_API_KEY}
+      - INTER_SERVICE_API_KEY_BLOG=${BLOG_SERVICE_API_KEY}
+      - INTER_SERVICE_API_KEY_LANDING=${LANDING_SERVICE_API_KEY}
+      - NOTIFICATION_SERVICE_API_KEY=${NOTIFICATION_SERVICE_API_KEY}
       # Logging
       - LOG_LEVEL=${LOG_LEVEL:-info}
     ports:

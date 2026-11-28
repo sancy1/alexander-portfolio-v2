@@ -126,6 +126,31 @@ builder.Services.AddAuthorization(options =>
     options.AddPolicy("Admin", policy => policy.RequireRole("Admin"));
     options.AddPolicy("User", policy => policy.RequireRole("User"));
     options.AddPolicy("Author", policy => policy.RequireRole("User", "Admin"));
+    options.AddPolicy("OwnerOnly", policy =>
+        policy.AddRequirements(new BlogService.API.Security.OwnerOnlyRequirement()));
+    options.AddPolicy("AdminOnly", policy =>
+        policy.AddRequirements(new BlogService.API.Security.AdminOnlyRequirement()));
+    options.AddPolicy("UserOrAdmin", policy =>
+        policy.AddRequirements(new BlogService.API.Security.UserOrAdminRequirement()));
+});
+
+// S04: auth context, security event logging, authorization handlers, rate limiter
+builder.Services.AddHttpContextAccessor();
+builder.Services.AddScoped<BlogService.Application.Interfaces.IAuthContext,
+                           BlogService.API.Security.AuthContextAccessor>();
+builder.Services.AddSingleton<BlogService.Application.Interfaces.ISecurityEventLogger,
+                              BlogService.API.Security.SecurityEventLogger>();
+builder.Services.AddScoped<Microsoft.AspNetCore.Authorization.IAuthorizationHandler,
+                           BlogService.API.Security.OwnerOnlyHandler>();
+builder.Services.AddScoped<Microsoft.AspNetCore.Authorization.IAuthorizationHandler,
+                           BlogService.API.Security.AdminOnlyHandler>();
+builder.Services.AddScoped<Microsoft.AspNetCore.Authorization.IAuthorizationHandler,
+                           BlogService.API.Security.UserOrAdminHandler>();
+builder.Services.AddSingleton<BlogService.Application.Interfaces.IRateLimiter>(sp =>
+{
+    var redis = sp.GetService<StackExchange.Redis.IConnectionMultiplexer>();
+    var logger = sp.GetRequiredService<ILogger<BlogService.Infrastructure.Security.RedisRateLimiter>>();
+    return new BlogService.Infrastructure.Security.RedisRateLimiter(redis, logger);
 });
 
 // 2b. Portfolio.Resilience policies (outbound HTTP only - never own-database queries)
@@ -187,6 +212,9 @@ builder.Services.AddPortfolioResilience(b =>
 });
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen();
+
+// S04: global request body cap (10 MB) — media uploads get their own limits later.
+builder.WebHost.ConfigureKestrel(o => o.Limits.MaxRequestBodySize = 10L * 1024 * 1024);
 
 // 2. Database settings
 var databaseUrl = Environment.GetEnvironmentVariable("DATABASE_URL")
@@ -366,6 +394,7 @@ using (var scope = app.Services.CreateScope())
 
 app.UseApiPilotCorrelation();
 app.UseApiPilotExceptions();
+app.UseMiddleware<BlogService.API.Middleware.SecurityHeadersMiddleware>();
 app.UseRouting();
 if (!isDevelopment)
 {

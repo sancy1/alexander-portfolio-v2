@@ -1,8 +1,10 @@
 // File: BlogService.API/Middleware/RateLimitingMiddleware.cs
-// Purpose: In-memory sliding-window rate limiter for sensitive endpoints
+// Purpose: Rate limiting for sensitive endpoints (S04).
+//          Delegates to IRateLimiter — Redis sliding window (blog:ratelimit:*)
+//          with in-memory fallback when Redis is unavailable.
 // Layer: API
 
-using System.Collections.Concurrent;
+using BlogService.Application.Interfaces;
 
 namespace BlogService.API.Middleware;
 
@@ -10,6 +12,7 @@ public class RateLimitingMiddleware
 {
     private readonly RequestDelegate _next;
     private readonly ILogger<RateLimitingMiddleware> _logger;
+    private readonly IRateLimiter _rateLimiter;
 
     // path prefix -> (max requests, window)
     private static readonly (string Prefix, int MaxRequests, TimeSpan Window)[] Rules =
@@ -23,16 +26,17 @@ public class RateLimitingMiddleware
         ("/api/v1/media", 10, TimeSpan.FromMinutes(1)),
         ("/api/v1/api-keys", 10, TimeSpan.FromMinutes(1)),
         ("/api/v1/analytics/track", 30, TimeSpan.FromMinutes(1)),
+        ("/api/v1/internal", 120, TimeSpan.FromMinutes(1)),
     ];
 
-    // key = clientIp + pathPrefix, value = queue of request timestamps
-    private static readonly ConcurrentDictionary<string, Queue<DateTime>> _hits = new();
-    private static readonly object _lock = new();
-
-    public RateLimitingMiddleware(RequestDelegate next, ILogger<RateLimitingMiddleware> logger)
+    public RateLimitingMiddleware(
+        RequestDelegate next,
+        ILogger<RateLimitingMiddleware> logger,
+        IRateLimiter rateLimiter)
     {
         _next = next;
         _logger = logger;
+        _rateLimiter = rateLimiter;
     }
 
     public async Task InvokeAsync(HttpContext context)
@@ -47,36 +51,10 @@ public class RateLimitingMiddleware
         }
 
         var clientIp = context.Connection.RemoteIpAddress?.ToString() ?? "unknown";
-        var key = $"{clientIp}|{rule.Prefix}";
-        var now = DateTime.UtcNow;
-        var windowStart = now - rule.Window;
+        var allowed = await _rateLimiter.TryAcquireAsync(
+            "endpoint", $"{clientIp}|{rule.Prefix}", rule.MaxRequests, rule.Window, context.RequestAborted);
 
-        int count;
-        lock (_lock)
-        {
-            if (!_hits.TryGetValue(key, out var queue))
-            {
-                queue = new Queue<DateTime>();
-                _hits[key] = queue;
-            }
-
-            while (queue.Count > 0 && queue.Peek() < windowStart)
-            {
-                queue.Dequeue();
-            }
-
-            if (queue.Count >= rule.MaxRequests)
-            {
-                count = queue.Count;
-            }
-            else
-            {
-                queue.Enqueue(now);
-                count = queue.Count;
-            }
-        }
-
-        if (count > rule.MaxRequests)
+        if (!allowed)
         {
             _logger.LogWarning("Rate limit exceeded for {Path} from {Ip}", path, clientIp);
             context.Response.StatusCode = StatusCodes.Status429TooManyRequests;

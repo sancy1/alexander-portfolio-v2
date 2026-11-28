@@ -147,8 +147,9 @@ public sealed class MediaController : ControllerBase
         var userId = GetUserId() ?? Guid.Empty;
         var userType = User.FindFirst("userType")?.Value ?? "admin";
 
-        // Validate file type (images only)
-        var allowedTypes = new[] { "image/jpeg", "image/png", "image/gif", "image/webp", "image/svg+xml" };
+        // Validate file type (images only). SVG is excluded: it can embed scripts
+        // and is a stored-XSS vector if ever served inline.
+        var allowedTypes = new[] { "image/jpeg", "image/png", "image/gif", "image/webp" };
         if (string.IsNullOrWhiteSpace(file.ContentType) ||
             !allowedTypes.Contains(file.ContentType, StringComparer.OrdinalIgnoreCase))
         {

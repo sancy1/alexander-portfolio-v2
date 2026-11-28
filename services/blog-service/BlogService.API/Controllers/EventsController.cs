@@ -26,8 +26,12 @@ namespace BlogService.API.Controllers;
 [ApiController]
 [Route("api/v1/events")]
 [Produces("application/json")]
+[RequestSizeLimit(maxEventBodyBytes)]
 public sealed class EventsController : ControllerBase
 {
+    // Cap inbound event bodies to prevent memory exhaustion from oversized payloads.
+    private const long maxEventBodyBytes = 1024 * 1024; // 1 MiB
+
     private readonly IInboxProcessor _inbox;
     private readonly IEventHandlerRegistry _registry;
     private readonly IConfiguration _configuration;
@@ -94,6 +98,11 @@ public sealed class EventsController : ControllerBase
         using (var reader = new StreamReader(Request.Body))
         {
             rawBody = await reader.ReadToEndAsync(ct);
+        }
+
+        if (rawBody.Length > maxEventBodyBytes)
+        {
+            return StatusCode(StatusCodes.Status413PayloadTooLarge, new { error = "Event payload exceeds 1 MiB limit" });
         }
 
         if (string.IsNullOrWhiteSpace(rawBody))

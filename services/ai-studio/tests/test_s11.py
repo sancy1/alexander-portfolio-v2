@@ -1,4 +1,5 @@
-﻿"""S11 tests: SSRF guard, secret redaction, risk client fail-closed."""
+"""S11 tests: SSRF guard, secret redaction, risk client fail-closed."""
+
 from __future__ import annotations
 
 import os
@@ -21,15 +22,19 @@ get_settings.cache_clear()
 
 # ---- SSRF ----
 
-@pytest.mark.parametrize("url", [
-    "http://example.com/x",          # http rejected
-    "https://localhost/x",
-    "https://127.0.0.1/x",
-    "https://169.254.169.254/latest/meta-data",
-    "https://10.0.0.5/internal",
-    "https://192.168.1.1/admin",
-    "https://[::1]/x",
-])
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://example.com/x",  # http rejected
+        "https://localhost/x",
+        "https://127.0.0.1/x",
+        "https://169.254.169.254/latest/meta-data",
+        "https://10.0.0.5/internal",
+        "https://192.168.1.1/admin",
+        "https://[::1]/x",
+    ],
+)
 def test_ssrf_rejects_unsafe(url):
     with pytest.raises(SsrfError):
         check_url_safe(url)
@@ -41,15 +46,16 @@ def test_ssrf_allows_public_https():
 
 # ---- Redaction ----
 
+
 def test_redaction_scrubs_secrets():
     event = {
         "msg": "calling provider",
-        "api_key": "***REMOVED***",
+        "api_key": "sk-testkey12345",
         "jwt": "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.signature",
         "nested": "password=hunter2secret",
     }
     out = redact_secrets(None, None, dict(event))
-    assert "***REMOVED***" not in str(out)
+    assert "sk-testkey12345" not in str(out)
     assert "eyJhbGciOiJIUzI1NiJ9" not in str(out)
     assert "hunter2secret" not in str(out)
     assert "[REDACTED]" in str(out)
@@ -62,6 +68,7 @@ def test_redaction_leaves_clean_events():
 
 
 # ---- Risk client fail-closed ----
+
 
 @pytest.mark.asyncio
 async def test_risk_client_fails_closed_when_down():

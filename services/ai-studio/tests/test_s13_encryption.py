@@ -1,4 +1,5 @@
 """S13 tests: encryption round-trip, tamper detection, masking, fingerprint."""
+
 from __future__ import annotations
 
 import os
@@ -19,7 +20,7 @@ def _key():
 
 
 def test_round_trip():
-    secret = "***REMOVED***"
+    secret = "test-secret-value"
     blob = encryption.encrypt(secret)
     assert encryption.decrypt(blob) == secret
 
@@ -28,7 +29,9 @@ def test_tamper_detection():
     blob = encryption.encrypt("secret")
     tampered = encryption.EncryptedBlob(
         ciphertext=blob.ciphertext[:-1] + bytes([blob.ciphertext[-1] ^ 1]),
-        nonce=blob.nonce, auth_tag=blob.auth_tag, key_version=blob.key_version,
+        nonce=blob.nonce,
+        auth_tag=blob.auth_tag,
+        key_version=blob.key_version,
     )
     with pytest.raises(EncryptionError):
         encryption.decrypt(tampered)

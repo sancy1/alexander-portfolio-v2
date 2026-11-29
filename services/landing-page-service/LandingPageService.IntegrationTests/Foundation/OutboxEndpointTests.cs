@@ -49,7 +49,7 @@ public sealed class OutboxEndpointTests : IntegrationTestBase
     {
         SetApiKeyHeader(Client);
 
-        var response = await Client.GetAsync("/api/v1/outbox/pending");
+        var response = await Client.GetAsync("/api/v1/outbox/pending?consumer=notification-service");
 
         response.StatusCode.Should().Be(HttpStatusCode.OK);
     }
@@ -60,7 +60,7 @@ public sealed class OutboxEndpointTests : IntegrationTestBase
         await SeedOneOutboxRowAsync();
 
         SetApiKeyHeader(Client);
-        var response = await Client.GetAsync("/api/v1/outbox/pending");
+        var response = await Client.GetAsync("/api/v1/outbox/pending?consumer=notification-service");
         response.StatusCode.Should().Be(HttpStatusCode.OK);
 
         var body = await response.Content.ReadAsStringAsync();

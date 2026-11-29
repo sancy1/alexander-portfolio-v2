@@ -6,10 +6,12 @@ import asyncio
 import os
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.v1.routes import admin, automations, byok, custom_models, health, jobs, outbox, usage
+from app.api.v1.routes.admin import _require_admin as _admin_user
+from app.api.v1.dependencies.auth import AuthUser
 from app.core.config import get_settings
 from app.core.logging import configure_logging, get_logger
 from app.core.metrics import metrics
@@ -84,8 +86,8 @@ app.include_router(admin.router)
 
 
 @app.get("/api/v1/ai/metrics")
-async def ai_metrics():
-    """Process-local metrics snapshot (S19 observability)."""
+async def ai_metrics(_admin: AuthUser = Depends(_admin_user)):
+    """Process-local metrics snapshot (S19 observability) — admin only."""
     return metrics.snapshot()
 
 

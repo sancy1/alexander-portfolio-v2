@@ -3,6 +3,7 @@
 Current protections: scheme allowlist (https only), hostname blocklist
 (localhost, loopback, link-local, cloud metadata, private ranges by literal IP).
 """
+
 from __future__ import annotations
 
 import ipaddress
@@ -15,8 +16,11 @@ class SsrfError(Exception):
 
 
 _BLOCKED_HOSTNAMES = {
-    "localhost", "metadata.google.internal", "169.254.169.254",
-    "metadata", "instance-data",
+    "localhost",
+    "metadata.google.internal",
+    "169.254.169.254",
+    "metadata",
+    "instance-data",
 }
 
 
@@ -34,7 +38,14 @@ def check_url_safe(url: str) -> str:
     # Literal IP check
     try:
         ip = ipaddress.ip_address(host)
-        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved:
+        if (
+            ip.is_private
+            or ip.is_loopback
+            or ip.is_link_local
+            or ip.is_multicast
+            or ip.is_reserved
+            or ip.is_unspecified
+        ):
             raise SsrfError("private/reserved IP not allowed")
     except ValueError:
         pass  # hostname, not literal IP — DNS resolution deferred to S33

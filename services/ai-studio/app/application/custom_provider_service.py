@@ -297,10 +297,10 @@ class CustomProviderService:
 
     @staticmethod
     def _check_url(url: str) -> None:
-        from app.core.ssrf import SsrfError, check_url_safe
+        from app.core.ssrf import SsrfError, resolve_and_check
 
         try:
-            check_url_safe(url)
+            resolve_and_check(url)  # DNS-resolved: blocks hostnames -> private IPs
         except SsrfError as exc:
             raise ByokError("UNSAFE_URL", str(exc), 422) from exc
 

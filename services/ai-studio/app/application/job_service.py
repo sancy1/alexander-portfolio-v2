@@ -1,0 +1,332 @@
+"""Generation job service (S15) — enqueue, poll, execute via ModelRouter."""
+
+from __future__ import annotations
+
+import json
+import uuid
+from dataclasses import dataclass
+from datetime import datetime
+
+import structlog
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.application.custom_provider_service import CustomProviderService
+from app.application.model_router import AllModelsRateLimitedError, ModelRouter
+from app.application.usage_service import UsageLimitExceeded, UsageService
+
+logger = structlog.get_logger("job_service")
+
+
+class JobError(Exception):
+    def __init__(self, code: str, message: str, status: int = 400):
+        super().__init__(message)
+        self.code = code
+        self.status = status
+
+
+@dataclass
+class JobView:
+    id: uuid.UUID
+    status: str
+    prompt: str
+    role: str
+    result_text: str | None
+    error_code: str | None
+    error_message: str | None
+    provider: str | None
+    model: str | None
+    prompt_tokens: int
+    completion_tokens: int
+    created_at: datetime
+    finished_at: datetime | None
+
+
+def _row_to_view(r) -> JobView:
+    return JobView(
+        id=r["id"],
+        status=r["status"],
+        prompt=r["prompt"],
+        role=r["role"],
+        result_text=r["result_text"],
+        error_code=r["error_code"],
+        error_message=r["error_message"],
+        provider=r["provider"],
+        model=r["model"],
+        prompt_tokens=r["prompt_tokens"],
+        completion_tokens=r["completion_tokens"],
+        created_at=r["created_at"],
+        finished_at=r["finished_at"],
+    )
+
+
+_JOB_COLS = """
+    id, status, prompt, role, result_text, error_code, error_message,
+    provider, model, prompt_tokens, completion_tokens, created_at, finished_at
+"""
+
+
+class JobService:
+    def __init__(self, session: AsyncSession) -> None:
+        self._session = session
+
+    async def enqueue(
+        self,
+        user_id: uuid.UUID,
+        prompt: str,
+        role: str = "primary",
+        max_tokens: int | None = None,
+        temperature: float = 0.7,
+        correlation_id: uuid.UUID | None = None,
+    ) -> JobView:
+        """Reserve allowance slot + insert queued job atomically."""
+        usage = UsageService(self._session)
+        await usage.reserve_job_slot(user_id)  # raises UsageLimitExceeded
+        await usage.check_allowance(user_id)
+
+        row = (
+            (
+                await self._session.execute(
+                    text(
+                        f"""
+                    INSERT INTO ai_studio.generation_jobs
+                        (user_id, prompt, role, max_tokens, temperature, correlation_id)
+                    VALUES (:uid, :prompt, :role, :max_tokens, :temp, :corr)
+                    RETURNING {_JOB_COLS}
+                    """
+                    ),
+                    {
+                        "uid": user_id,
+                        "prompt": prompt,
+                        "role": role,
+                        "max_tokens": max_tokens,
+                        "temp": temperature,
+                        "corr": correlation_id,
+                    },
+                )
+            )
+            .mappings()
+            .one()
+        )
+        await self._session.commit()
+        return _row_to_view(row)
+
+    async def get(self, user_id: uuid.UUID, job_id: uuid.UUID) -> JobView:
+        row = (
+            (
+                await self._session.execute(
+                    text(
+                        f"""
+                    SELECT {_JOB_COLS} FROM ai_studio.generation_jobs
+                    WHERE id = :id AND user_id = :uid
+                    """
+                    ),
+                    {"id": job_id, "uid": user_id},
+                )
+            )
+            .mappings()
+            .first()
+        )
+        if not row:
+            raise JobError("JOB_NOT_FOUND", "job not found", 404)
+        return _row_to_view(row)
+
+    async def list_jobs(
+        self, user_id: uuid.UUID, limit: int = 20, status: str | None = None
+    ) -> list[JobView]:
+        sql = f"SELECT {_JOB_COLS} FROM ai_studio.generation_jobs WHERE user_id = :uid"
+        params: dict = {"uid": user_id, "lim": limit}
+        if status:
+            sql += " AND status = :status"
+            params["status"] = status
+        sql += " ORDER BY created_at DESC LIMIT :lim"
+        rows = (await self._session.execute(text(sql), params)).mappings().all()
+        return [_row_to_view(r) for r in rows]
+
+    async def cancel(self, user_id: uuid.UUID, job_id: uuid.UUID) -> JobView:
+        row = (
+            (
+                await self._session.execute(
+                    text(
+                        f"""
+                    UPDATE ai_studio.generation_jobs
+                    SET status = 'cancelled', finished_at = now(), updated_at = now()
+                    WHERE id = :id AND user_id = :uid AND status = 'queued'
+                    RETURNING {_JOB_COLS}
+                    """
+                    ),
+                    {"id": job_id, "uid": user_id},
+                )
+            )
+            .mappings()
+            .first()
+        )
+        if not row:
+            raise JobError("JOB_NOT_CANCELLABLE", "job not found or already running", 409)
+        await self._session.commit()
+        return _row_to_view(row)
+
+    # ---- worker-side execution ----
+
+    async def claim_next(self) -> dict | None:
+        """Atomically claim one queued job (SKIP LOCKED for multi-worker safety)."""
+        row = (
+            (
+                await self._session.execute(
+                    text(
+                        """
+                    UPDATE ai_studio.generation_jobs
+                    SET status = 'running', started_at = now(),
+                        attempts = attempts + 1, updated_at = now()
+                    WHERE id = (
+                        SELECT id FROM ai_studio.generation_jobs
+                        WHERE status = 'queued'
+                        ORDER BY created_at
+                        LIMIT 1
+                        FOR UPDATE SKIP LOCKED
+                    )
+                    RETURNING id, user_id, prompt, role, max_tokens, temperature,
+                              attempts, max_attempts, correlation_id
+                    """
+                    )
+                )
+            )
+            .mappings()
+            .first()
+        )
+        await self._session.commit()
+        return dict(row) if row else None
+
+    async def execute_job(self, job: dict) -> None:
+        """Run one claimed job through the router; record usage + outbox event."""
+        job_id = job["id"]
+        user_id = job["user_id"]
+        try:
+            router = ModelRouter(
+                self._session,
+                user_id=user_id,
+                custom_service=CustomProviderService(self._session),
+            )
+            completion, entry = await router.generate(
+                job["prompt"],
+                role=job["role"],
+                max_tokens=job["max_tokens"],
+                temperature=float(job["temperature"]),
+            )
+            usage = UsageService(self._session)
+            await usage.record_usage(
+                user_id,
+                entry.provider_name,
+                entry.model_name,
+                completion.prompt_tokens,
+                completion.completion_tokens,
+                job_id=job_id,
+                source="byok" if entry.custom else "platform",
+            )
+            await self._finish(
+                job_id,
+                status="succeeded",
+                result=completion.text,
+                provider=entry.provider_name,
+                model=entry.model_name,
+                pt=completion.prompt_tokens,
+                ct=completion.completion_tokens,
+            )
+            await self._emit_completed(
+                job_id, user_id, entry.provider_name, entry.model_name, completion
+            )
+        except AllModelsRateLimitedError as exc:
+            await self._fail_or_retry(job, "RATE_LIMITED", str(exc)[:500])
+        except UsageLimitExceeded as exc:
+            await self._finish(
+                job_id, status="failed", error_code=exc.code, error_message=str(exc)[:500]
+            )
+        except Exception as exc:  # job-level failure boundary
+            logger.exception("job failed", job_id=str(job_id))
+            await self._fail_or_retry(job, "GENERATION_FAILED", str(exc)[:500])
+
+    async def _fail_or_retry(self, job: dict, code: str, message: str) -> None:
+        if job["attempts"] < job["max_attempts"]:
+            await self._session.execute(
+                text(
+                    """
+                    UPDATE ai_studio.generation_jobs
+                    SET status = 'queued', error_code = :code,
+                        error_message = :msg, updated_at = now()
+                    WHERE id = :id
+                    """
+                ),
+                {"id": job["id"], "code": code, "msg": message},
+            )
+        else:
+            await self._finish(job["id"], status="failed", error_code=code, error_message=message)
+        await self._session.commit()
+
+    async def _finish(
+        self,
+        job_id: uuid.UUID,
+        *,
+        status: str,
+        result: str | None = None,
+        error_code: str | None = None,
+        error_message: str | None = None,
+        provider: str | None = None,
+        model: str | None = None,
+        pt: int = 0,
+        ct: int = 0,
+    ) -> None:
+        await self._session.execute(
+            text(
+                """
+                UPDATE ai_studio.generation_jobs
+                SET status = :status, result_text = :result, error_code = :ecode,
+                    error_message = :emsg, provider = :provider, model = :model,
+                    prompt_tokens = :pt, completion_tokens = :ct,
+                    finished_at = now(), updated_at = now()
+                WHERE id = :id
+                """
+            ),
+            {
+                "id": job_id,
+                "status": status,
+                "result": result,
+                "ecode": error_code,
+                "emsg": error_message,
+                "provider": provider,
+                "model": model,
+                "pt": pt,
+                "ct": ct,
+            },
+        )
+        await self._session.commit()
+
+    async def _emit_completed(
+        self, job_id: uuid.UUID, user_id: uuid.UUID, provider: str, model: str, completion
+    ) -> None:
+        await self._session.execute(
+            text(
+                """
+                INSERT INTO ai_studio.ai_outbox_messages
+                    (event_id, event_type, routing_key, source_service,
+                     correlation_id, payload)
+                VALUES (:eid, 'ai.generation.completed', 'ai.generation',
+                        'ai-studio', :corr, CAST(:payload AS jsonb))
+                """
+            ),
+            {
+                "eid": uuid.uuid4(),
+                "corr": job_id,
+                "payload": json.dumps(
+                    {
+                        "jobId": str(job_id),
+                        "userId": str(user_id),
+                        "provider": provider,
+                        "model": model,
+                        "promptTokens": completion.prompt_tokens,
+                        "completionTokens": completion.completion_tokens,
+                        "text": completion.text[:2000],
+                    }
+                ),
+            },
+        )
+        await self._session.commit()

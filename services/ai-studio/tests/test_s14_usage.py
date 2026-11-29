@@ -15,6 +15,14 @@ os.environ["FREE_DAILY_TOKENS"] = "1000"
 os.environ["FREE_MONTHLY_TOKENS"] = "10000"
 os.environ["FREE_DAILY_JOBS"] = "5"
 
+
+@pytest.fixture(autouse=True)
+def _limits(monkeypatch):
+    monkeypatch.setenv("FREE_DAILY_TOKENS", "1000")
+    monkeypatch.setenv("FREE_MONTHLY_TOKENS", "10000")
+    monkeypatch.setenv("FREE_DAILY_JOBS", "5")
+
+
 from app.application import usage_service  # noqa: E402
 from app.application.usage_service import UsageLimitExceeded, UsageService  # noqa: E402
 
@@ -104,3 +112,12 @@ def test_env_limits_loaded():
     assert usage_service.free_daily_tokens() == 1000
     assert usage_service.free_monthly_tokens() == 10000
     assert usage_service.free_daily_jobs() == 5
+
+
+def test_env_limits_defaults(monkeypatch):
+    monkeypatch.delenv("FREE_DAILY_TOKENS", raising=False)
+    monkeypatch.delenv("FREE_MONTHLY_TOKENS", raising=False)
+    monkeypatch.delenv("FREE_DAILY_JOBS", raising=False)
+    assert usage_service.free_daily_tokens() == 100_000
+    assert usage_service.free_monthly_tokens() == 1_000_000
+    assert usage_service.free_daily_jobs() == 50

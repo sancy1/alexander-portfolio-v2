@@ -177,7 +177,31 @@ class ModelRouter:
         # Merge platform + user groups; lower priority number = tried first
         return sorted(platform + user, key=lambda e: e.priority)
 
+    async def _platform_enabled(self) -> bool:
+        """Admin kill-switch: platform_models_enabled=false forces BYOK-only."""
+        try:
+            row = (
+                await self._session.execute(
+                    text(
+                        "SELECT value FROM ai_studio.ai_settings WHERE key = 'platform_models_enabled'"
+                    )
+                )
+            ).first()
+            if row is None:
+                return True
+            value = row[0]
+            if isinstance(value, bool):
+                return value
+            if isinstance(value, str):
+                return value.lower() in ("true", "1", "yes")
+            return bool(value)
+        except Exception:  # noqa: BLE001 — settings table may not exist pre-migration
+            return True
+
     async def _platform_candidates(self, role: str) -> list[ModelEntry]:
+        if not await self._platform_enabled():
+            logger.info("platform models disabled by admin — BYOK only")
+            return []
         rows = (
             (
                 await self._session.execute(

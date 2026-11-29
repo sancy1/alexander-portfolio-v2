@@ -1,8 +1,17 @@
-"""Model router (S12) — primary→secondary→fallback per role, circuit breaker per provider."""
+"""Cooldown model rotation (provider-agnostic) — generalizes the Groq
+fallback-queue pattern to any provider/model in the ai_models catalogue.
+
+A model that returns a retryable error (HTTP 429/503/404 or a rate-limit
+message) enters a cooldown; each request prefers the earliest-priority
+model whose cooldown has expired, so the primary is reclaimed automatically
+once its window resets. Cooldown state is in-memory per process.
+"""
+
 from __future__ import annotations
 
+import os
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 import pybreaker
@@ -17,9 +26,22 @@ from app.infrastructure.providers.openai_compat import OpenAICompatProvider
 
 logger = structlog.get_logger("model_router")
 
+_RETRYABLE_STATUSES = {429, 503, 404}
 
-class AllProvidersFailedError(Exception):
-    """Every candidate model failed — caller maps to 503."""
+
+def is_retryable_provider_error(exc: BaseException) -> bool:
+    """429 rate-limit, 503 capacity, 404 model-removed → rotate. Else fail fast."""
+    status = getattr(exc, "status_code", None)
+    if status is None:
+        status = getattr(getattr(exc, "response", None), "status_code", None)
+    if status in _RETRYABLE_STATUSES:
+        return True
+    msg = str(exc).lower()
+    return "429" in msg or "rate limit" in msg or "rate_limit" in msg
+
+
+class AllModelsRateLimitedError(Exception):
+    """Every candidate is cooling down — caller maps to 503."""
 
 
 @dataclass
@@ -31,16 +53,34 @@ class ModelEntry:
     priority: int
     adapter: str
     base_url: str | None
+    model_kwargs: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def key(self) -> str:
+        return f"{self.provider_name}:{self.model_name}"
 
 
 class ModelRouter:
-    """Routes generation requests across the ai_models catalogue."""
+    """Routes generation across ai_models with cooldown rotation + circuit breakers."""
 
-    def __init__(self, session: AsyncSession, api_keys: dict[str, str] | None = None) -> None:
+    def __init__(
+        self,
+        session: AsyncSession,
+        api_keys: dict[str, str] | None = None,
+        cooldown_seconds: float | None = None,
+    ) -> None:
         self._session = session
         self._api_keys = api_keys or {}
+        self._cooldown_secs = (
+            cooldown_seconds
+            if cooldown_seconds is not None
+            else float(os.environ.get("MODEL_COOLDOWN_SECONDS", "60"))
+        )
         self._breakers: dict[str, pybreaker.CircuitBreaker] = {}
         self._providers: dict[str, Provider] = {}
+        self._cooldowns: dict[str, float] = {}  # model key -> cooldown expiry (epoch)
+
+    # ---- internals ----
 
     def _get_breaker(self, provider_name: str) -> pybreaker.CircuitBreaker:
         if provider_name not in self._breakers:
@@ -50,83 +90,141 @@ class ModelRouter:
         return self._breakers[provider_name]
 
     def _get_provider(self, entry: ModelEntry) -> Provider:
-        key = f"{entry.provider_name}:{entry.model_name}"
-        if key not in self._providers:
+        if entry.key not in self._providers:
             api_key = self._api_keys.get(entry.provider_name)
             if entry.adapter == "anthropic":
-                self._providers[key] = AnthropicProvider(api_key=api_key)
+                self._providers[entry.key] = AnthropicProvider(api_key=api_key)
             elif entry.adapter == "fake":
-                self._providers[key] = FakeProvider()
+                self._providers[entry.key] = FakeProvider()
             else:
-                self._providers[key] = OpenAICompatProvider(
+                self._providers[entry.key] = OpenAICompatProvider(
                     base_url=entry.base_url or "https://api.openai.com/v1",
                     api_key=api_key,
                 )
-        return self._providers[key]
+        return self._providers[entry.key]
+
+    def _eligible(self, entry: ModelEntry, now: float) -> bool:
+        """Cooldown expired AND provider circuit not open."""
+        if self._cooldowns.get(entry.key, 0.0) > now:
+            return False
+        breaker = self._get_breaker(entry.provider_name)
+        return breaker.current_state == "closed"
+
+    def _prefer_best(self, candidates: list[ModelEntry]) -> ModelEntry | None:
+        """Earliest-priority candidate whose cooldown has expired."""
+        now = time.time()
+        for entry in candidates:
+            if self._eligible(entry, now):
+                return entry
+        return None
+
+    def _cool_down(self, entry: ModelEntry) -> None:
+        self._cooldowns[entry.key] = time.time() + self._cooldown_secs
+        logger.warning(
+            "model entered cooldown",
+            model=entry.key,
+            cooldown_seconds=self._cooldown_secs,
+        )
 
     async def _candidates(self, role: str = "primary") -> list[ModelEntry]:
         rows = (
-            await self._session.execute(
-                text(
-                    """
+            (
+                await self._session.execute(
+                    text(
+                        """
                     SELECT p.name AS provider_name, m.model_name, m.role,
-                           m.context_window, m.priority, p.adapter, p.base_url
+                           m.context_window, m.priority, p.adapter, p.base_url,
+                           m.model_kwargs
                     FROM ai_studio.ai_models m
                     JOIN ai_studio.ai_providers p ON p.id = m.provider_id
                     WHERE m.enabled AND p.enabled AND m.role = :role
                     ORDER BY m.priority
                     """
-                ),
-                {"role": role},
+                    ),
+                    {"role": role},
+                )
             )
-        ).mappings().all()
+            .mappings()
+            .all()
+        )
         return [
             ModelEntry(
-                provider_name=r["provider_name"], model_name=r["model_name"],
-                role=r["role"], context_window=r["context_window"],
-                priority=r["priority"], adapter=r["adapter"], base_url=r["base_url"],
+                provider_name=r["provider_name"],
+                model_name=r["model_name"],
+                role=r["role"],
+                context_window=r["context_window"],
+                priority=r["priority"],
+                adapter=r["adapter"],
+                base_url=r["base_url"],
+                model_kwargs=(r["model_kwargs"] or {}) if "model_kwargs" in r else {},
             )
             for r in rows
         ]
 
+    # ---- public API ----
+
     async def generate(
-        self, prompt: str, *, role: str = "primary",
-        max_tokens: int | None = None, temperature: float = 0.7,
-        api_key: str | None = None, **kwargs: Any,
+        self,
+        prompt: str,
+        *,
+        role: str = "primary",
+        max_tokens: int | None = None,
+        temperature: float = 0.7,
+        api_key: str | None = None,
+        **kwargs: Any,
     ) -> tuple[Completion, ModelEntry]:
-        """Try candidates in priority order; return first success."""
+        """Rotate across candidates until one succeeds or all are cooling."""
         candidates = await self._candidates(role)
         if not candidates:
-            raise AllProvidersFailedError(f"no enabled models for role '{role}'")
+            raise AllModelsRateLimitedError(f"no enabled models for role '{role}'")
 
-        last_error: Exception | None = None
-        for entry in candidates:
+        attempted: set[str] = set()
+        while True:
+            entry = self._prefer_best(candidates)
+            if entry is None:
+                raise AllModelsRateLimitedError(
+                    "All AI models are rate-limited right now. Please try again in about a minute."
+                )
+            if entry.key in attempted:
+                # Every eligible model already failed this call — nothing left to try
+                raise AllModelsRateLimitedError(
+                    "All AI models are rate-limited right now. Please try again in about a minute."
+                )
+            attempted.add(entry.key)
+
             provider = self._get_provider(entry)
             breaker = self._get_breaker(entry.provider_name)
+            call_kwargs = {**entry.model_kwargs, **kwargs}
             start = time.monotonic()
             try:
                 completion = await breaker.call(
-                    provider.generate, entry.model_name, prompt,
-                    max_tokens=max_tokens, temperature=temperature,
-                    api_key=api_key, **kwargs,
+                    provider.generate,
+                    entry.model_name,
+                    prompt,
+                    max_tokens=max_tokens,
+                    temperature=temperature,
+                    api_key=api_key,
+                    **call_kwargs,
                 )
-                latency_ms = int((time.monotonic() - start) * 1000)
-                await self._record_health(entry, "success", latency_ms, None)
-                return completion, entry
             except pybreaker.CircuitBreakerError:
                 logger.warning("provider circuit open", provider=entry.provider_name)
-                last_error = AllProvidersFailedError(f"{entry.provider_name} circuit open")
-            except Exception as exc:  # noqa: BLE001 — try next candidate
+                self._cool_down(entry)
+                continue
+            except Exception as exc:  # noqa: BLE001 — classify then rotate or fail
                 latency_ms = int((time.monotonic() - start) * 1000)
                 await self._record_health(entry, "failure", latency_ms, str(exc)[:500])
-                logger.warning("provider call failed", provider=entry.provider_name,
-                               model=entry.model_name, error=str(exc)[:200])
-                last_error = exc
+                if is_retryable_provider_error(exc):
+                    self._cool_down(entry)
+                    continue
+                raise  # non-retryable (400/auth/network) fails fast
 
-        raise AllProvidersFailedError(f"all providers failed for role '{role}': {last_error}")
+            latency_ms = int((time.monotonic() - start) * 1000)
+            await self._record_health(entry, "success", latency_ms, None)
+            return completion, entry
 
-    async def _record_health(self, entry: ModelEntry, event_type: str,
-                             latency_ms: int | None, error: str | None) -> None:
+    async def _record_health(
+        self, entry: ModelEntry, event_type: str, latency_ms: int | None, error: str | None
+    ) -> None:
         try:
             await self._session.execute(
                 text(
@@ -138,8 +236,11 @@ class ModelRouter:
                     """
                 ),
                 {
-                    "provider_name": entry.provider_name, "model_name": entry.model_name,
-                    "event_type": event_type, "latency_ms": latency_ms, "error": error,
+                    "provider_name": entry.provider_name,
+                    "model_name": entry.model_name,
+                    "event_type": event_type,
+                    "latency_ms": latency_ms,
+                    "error": error,
                 },
             )
             await self._session.commit()

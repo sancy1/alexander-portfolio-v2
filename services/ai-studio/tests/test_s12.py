@@ -1,4 +1,4 @@
-"""S12 tests: provider interface compliance + router fallback order."""
+﻿"""S12 tests: provider interface compliance + router fallback order."""
 from __future__ import annotations
 
 import os
@@ -11,7 +11,7 @@ os.environ["JWT_SECRET"] = "test-secret-key-that-is-at-least-32-chars-long!!"
 os.environ["DATABASE_URL"] = "postgresql+asyncpg://u:p@localhost/db"
 os.environ["INTER_SERVICE_API_KEY"] = "test-api-key"
 
-from app.application.model_router import AllProvidersFailedError, ModelRouter  # noqa: E402
+from app.application.model_router import AllModelsRateLimitedError, ModelRouter  # noqa: E402
 from app.domain.providers.base import Completion, ModelCapabilities, Provider, Usage  # noqa: E402
 from app.infrastructure.providers.fake import FakeProvider  # noqa: E402
 from app.infrastructure.providers.openai_compat import OpenAICompatProvider  # noqa: E402
@@ -91,11 +91,11 @@ async def test_router_falls_back_on_failure():
     router = ModelRouter(session=_mock_session(rows))
 
     # Poison first provider's generate
-    first = router._get_provider.__self__  # noqa: SLF001 — test introspection
+    first = router._get_provider.__self__  # noqa: SLF001 â€” test introspection
     # Instead: pre-seed providers dict with a failing fake for m1
     class FailingProvider(FakeProvider):
         async def generate(self, *a, **kw):
-            raise RuntimeError("provider down")
+            raise Exception("429 rate limit")
 
     router._providers["fake-a:m1"] = FailingProvider()  # noqa: SLF001
     completion, entry = await router.generate("hello", role="primary")
@@ -105,7 +105,7 @@ async def test_router_falls_back_on_failure():
 @pytest.mark.asyncio
 async def test_router_raises_when_no_models():
     router = ModelRouter(session=_mock_session([]))
-    with pytest.raises(AllProvidersFailedError):
+    with pytest.raises(AllModelsRateLimitedError):
         await router.generate("hello", role="primary")
 
 
@@ -119,8 +119,8 @@ async def test_router_raises_when_all_fail():
 
     class FailingProvider(FakeProvider):
         async def generate(self, *a, **kw):
-            raise RuntimeError("down")
+            exc = Exception("unavailable"); exc.status_code = 503; raise exc
 
     router._providers["fake-a:m1"] = FailingProvider()  # noqa: SLF001
-    with pytest.raises(AllProvidersFailedError):
+    with pytest.raises(AllModelsRateLimitedError):
         await router.generate("hello", role="primary")

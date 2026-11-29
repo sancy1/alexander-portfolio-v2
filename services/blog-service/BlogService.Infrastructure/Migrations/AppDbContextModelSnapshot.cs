@@ -123,6 +123,30 @@ namespace BlogService.Infrastructure.Migrations
                         });
                 });
 
+            modelBuilder.Entity("BlogService.Domain.Entities.Bookmark", b =>
+                {
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("user_id");
+
+                    b.Property<Guid>("PostId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("post_id");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamptz")
+                        .HasColumnName("created_at")
+                        .HasDefaultValueSql("now()");
+
+                    b.HasKey("UserId", "PostId");
+
+                    b.HasIndex("PostId")
+                        .HasDatabaseName("ix_bookmarks_post");
+
+                    b.ToTable("bookmarks", "blog");
+                });
+
             modelBuilder.Entity("BlogService.Domain.Entities.Category", b =>
                 {
                     b.Property<Guid>("Id")
@@ -197,6 +221,33 @@ namespace BlogService.Infrastructure.Migrations
                             t.HasCheckConstraint("chk_categories_slug", "slug ~ '^[a-z0-9]+(?:-[a-z0-9]+)*$'");
 
                             t.HasCheckConstraint("chk_categories_sort_order", "sort_order >= 0");
+                        });
+                });
+
+            modelBuilder.Entity("BlogService.Domain.Entities.Follow", b =>
+                {
+                    b.Property<Guid>("FollowerId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("follower_id");
+
+                    b.Property<Guid>("FolloweeId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("followee_id");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamptz")
+                        .HasColumnName("created_at")
+                        .HasDefaultValueSql("now()");
+
+                    b.HasKey("FollowerId", "FolloweeId");
+
+                    b.HasIndex("FolloweeId")
+                        .HasDatabaseName("ix_follows_followee");
+
+                    b.ToTable("follows", "blog", t =>
+                        {
+                            t.HasCheckConstraint("chk_follows_not_self", "follower_id <> followee_id");
                         });
                 });
 
@@ -731,6 +782,42 @@ namespace BlogService.Infrastructure.Migrations
                             t.HasCheckConstraint("chk_posts_status", "status IN ('draft','scheduled','published','archived')");
 
                             t.HasCheckConstraint("chk_posts_word_count", "word_count >= 0");
+                        });
+                });
+
+            modelBuilder.Entity("BlogService.Domain.Entities.PostReaction", b =>
+                {
+                    b.Property<Guid>("PostId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("post_id");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("user_id");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamptz")
+                        .HasColumnName("created_at")
+                        .HasDefaultValueSql("now()");
+
+                    b.Property<string>("Type")
+                        .IsRequired()
+                        .HasColumnType("varchar(10)")
+                        .HasColumnName("type");
+
+                    b.Property<DateTime?>("UpdatedAt")
+                        .HasColumnType("timestamptz")
+                        .HasColumnName("updated_at");
+
+                    b.HasKey("PostId", "UserId");
+
+                    b.HasIndex("UserId")
+                        .HasDatabaseName("ix_reactions_user");
+
+                    b.ToTable("post_reactions", "blog", t =>
+                        {
+                            t.HasCheckConstraint("chk_reactions_type", "type IN ('like','dislike')");
                         });
                 });
 

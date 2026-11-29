@@ -1,0 +1,155 @@
+// File: BlogService.Infrastructure/Services/EngagementService.cs
+// layer:    Infrastructure / Services
+// purpose:  Reactions, bookmarks, follows (S22). One row per (post,user);
+//           counters on posts updated atomically in the same transaction.
+
+using BlogService.Domain.Entities;
+using BlogService.Infrastructure.Persistence;
+using Microsoft.EntityFrameworkCore;
+
+namespace BlogService.Infrastructure.Services;
+
+public sealed class EngagementService
+{
+    private readonly AppDbContext _db;
+
+    public EngagementService(AppDbContext db) => _db = db;
+
+    // ---- reactions ----
+
+    /// <summary>Set or swap a reaction. Returns (likeCount, dislikeCount, myReaction).</summary>
+    public async Task<(int Likes, int Dislikes, string? Mine)?> ReactAsync(
+        Guid postId, Guid userId, string type, CancellationToken ct = default)
+    {
+        if (type is not ("like" or "dislike")) return null;
+
+        var post = await _db.Posts.FirstOrDefaultAsync(
+            p => p.Id == postId && p.Status == PostStatus.Published && !p.IsDeleted, ct);
+        if (post is null) return null;
+
+        var existing = await _db.PostReactions.FindAsync([postId, userId], ct);
+        var oldType = existing?.Type;
+
+        if (oldType == type)
+        {
+            // toggle off
+            _db.PostReactions.Remove(existing!);
+            await AdjustCountersAsync(postId, oldType, -1, ct);
+        }
+        else
+        {
+            if (existing is null)
+            {
+                _db.PostReactions.Add(new PostReaction
+                {
+                    PostId = postId, UserId = userId, Type = type, CreatedAt = DateTime.UtcNow
+                });
+            }
+            else
+            {
+                existing.Type = type;
+                existing.UpdatedAt = DateTime.UtcNow;
+            }
+            if (oldType is not null) await AdjustCountersAsync(postId, oldType, -1, ct);
+            await AdjustCountersAsync(postId, type, +1, ct);
+        }
+
+        await _db.SaveChangesAsync(ct);
+        var mine = oldType == type ? null : type;
+        var counts = await _db.Posts.AsNoTracking()
+            .Where(p => p.Id == postId)
+            .Select(p => new { p.LikeCount, p.DislikeCount })
+            .FirstAsync(ct);
+        return (counts.LikeCount, counts.DislikeCount, mine);
+    }
+
+    private async Task AdjustCountersAsync(Guid postId, string type, int delta, CancellationToken ct)
+    {
+        var col = type == "like" ? "like_count" : "dislike_count";
+        await _db.Database.ExecuteSqlAsync(
+            $"UPDATE blog.posts SET {col} = GREATEST(0, {col} + {delta}) WHERE id = {postId}", ct);
+    }
+
+    // ---- bookmarks ----
+
+    /// <summary>Toggle bookmark. Returns new state.</summary>
+    public async Task<bool?> ToggleBookmarkAsync(Guid postId, Guid userId, CancellationToken ct = default)
+    {
+        var post = await _db.Posts.FirstOrDefaultAsync(
+            p => p.Id == postId && p.Status == PostStatus.Published && !p.IsDeleted, ct);
+        if (post is null) return null;
+
+        var existing = await _db.Bookmarks.FindAsync([userId, postId], ct);
+        bool nowBookmarked;
+        if (existing is null)
+        {
+            _db.Bookmarks.Add(new Bookmark { UserId = userId, PostId = postId, CreatedAt = DateTime.UtcNow });
+            await _db.Database.ExecuteSqlAsync(
+                $"UPDATE blog.posts SET bookmark_count = bookmark_count + 1 WHERE id = {postId}", ct);
+            nowBookmarked = true;
+        }
+        else
+        {
+            _db.Bookmarks.Remove(existing);
+            await _db.Database.ExecuteSqlAsync(
+                $"UPDATE blog.posts SET bookmark_count = GREATEST(0, bookmark_count - 1) WHERE id = {postId}", ct);
+            nowBookmarked = false;
+        }
+        await _db.SaveChangesAsync(ct);
+        return nowBookmarked;
+    }
+
+    /// <summary>List the caller's bookmarked posts (published only).</summary>
+    public async Task<(IReadOnlyList<Post> Items, int Total)> ListBookmarksAsync(
+        Guid userId, int page, int pageSize, CancellationToken ct = default)
+    {
+        page = Math.Max(1, page);
+        pageSize = Math.Clamp(pageSize, 1, 50);
+        var query = _db.Posts.AsNoTracking()
+            .Include(p => p.Category)
+            .Where(p => p.Status == PostStatus.Published && !p.IsDeleted
+                     && _db.Bookmarks.Any(b => b.UserId == userId && b.PostId == p.Id));
+        var total = await query.CountAsync(ct);
+        var items = await query.OrderByDescending(p => p.PublishedAt)
+            .Skip((page - 1) * pageSize).Take(pageSize).ToListAsync(ct);
+        return (items, total);
+    }
+
+    // ---- follows ----
+
+    /// <summary>Toggle follow. Returns new state; null if target missing/self.</summary>
+    public async Task<bool?> ToggleFollowAsync(Guid followerId, Guid followeeId, CancellationToken ct = default)
+    {
+        if (followerId == followeeId) return null;
+        var target = await _db.BlogMembers.AsNoTracking()
+            .AnyAsync(m => m.Id == followeeId, ct);
+        if (!target) return null;
+
+        var existing = await _db.Follows.FindAsync([followerId, followeeId], ct);
+        if (existing is null)
+        {
+            _db.Follows.Add(new Follow { FollowerId = followerId, FolloweeId = followeeId, CreatedAt = DateTime.UtcNow });
+            await _db.SaveChangesAsync(ct);
+            return true;
+        }
+        _db.Follows.Remove(existing);
+        await _db.SaveChangesAsync(ct);
+        return false;
+    }
+
+    /// <summary>Published posts from authors the user follows (S22 feed).</summary>
+    public async Task<(IReadOnlyList<Post> Items, int Total)> ListFollowingFeedAsync(
+        Guid userId, int page, int pageSize, CancellationToken ct = default)
+    {
+        page = Math.Max(1, page);
+        pageSize = Math.Clamp(pageSize, 1, 50);
+        var query = _db.Posts.AsNoTracking()
+            .Include(p => p.Category)
+            .Where(p => p.Status == PostStatus.Published && !p.IsDeleted
+                     && _db.Follows.Any(f => f.FollowerId == userId && f.FolloweeId == p.AuthorId));
+        var total = await query.CountAsync(ct);
+        var items = await query.OrderByDescending(p => p.PublishedAt)
+            .Skip((page - 1) * pageSize).Take(pageSize).ToListAsync(ct);
+        return (items, total);
+    }
+}

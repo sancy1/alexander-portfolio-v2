@@ -29,6 +29,11 @@ public class AppDbContext : DbContext
     public DbSet<PostTag> PostTags => Set<PostTag>();
     public DbSet<PostVersion> PostVersions => Set<PostVersion>();
 
+    // Engagement (S22 — reactions, bookmarks, follows)
+    public DbSet<PostReaction> PostReactions => Set<PostReaction>();
+    public DbSet<Bookmark> Bookmarks => Set<Bookmark>();
+    public DbSet<Follow> Follows => Set<Follow>();
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         base.OnModelCreating(modelBuilder);

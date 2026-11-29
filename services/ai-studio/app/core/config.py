@@ -63,6 +63,15 @@ class Settings(BaseSettings):
     duplicate_ngram_threshold: float = 0.6
     duplicate_top_k: int = 5
 
+    # S33: research & citations
+    web_search_provider: str = "fake"  # "fake" | "duckduckgo"
+    research_enabled: bool = False
+    research_depth: str = "light"  # "light" | "deep"
+    research_max_sources: int = 5
+    web_fetch_max_bytes: int = 1_048_576  # 1 MiB
+    web_fetch_timeout_seconds: float = 15.0
+    web_fetch_max_redirects: int = 3
+
 
 @lru_cache
 def get_settings() -> Settings:

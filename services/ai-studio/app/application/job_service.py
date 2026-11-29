@@ -357,8 +357,21 @@ class JobService:
                 job["id"], job["prompt"], job["prompt"], stage="pre_generation"
             )
 
+            # S33: research step — search + fetch sources, enrich the prompt.
+            effective_prompt = job["prompt"]
+            try:
+                from app.application.research_service import ResearchService
+
+                research_ctx, _sources = await ResearchService(self._session).research(
+                    job["id"], job["prompt"]
+                )
+                if research_ctx:
+                    effective_prompt = f"{job['prompt']}\n\n{research_ctx}"
+            except Exception as exc:  # noqa: BLE001 — research is best-effort
+                logger.warning("research step failed", job_id=str(job_id), error=str(exc))
+
             completion, entry = await router.generate(
-                job["prompt"],
+                effective_prompt,
                 role=job["role"],
                 max_tokens=job["max_tokens"],
                 temperature=float(job["temperature"]),
@@ -447,6 +460,43 @@ class JobService:
                 "duplicate check failed", job_id=str(job_id), stage=stage, error=str(exc)
             )
 
+    async def _apply_citations(self, job_id: uuid.UUID, text_body: str) -> str:
+        """S33: validate [n] citations against fetched sources; strip invented
+        refs, append a '## Sources' section, and record a citation_check event."""
+        try:
+            from app.agents.tools.sources import (
+                render_sources_section,
+                strip_invented_citations,
+                validate_citations,
+            )
+            from app.application.research_service import ResearchService
+
+            sources = await ResearchService(self._session).get_sources(job_id)
+            if not sources:
+                return text_body
+            report = validate_citations(text_body, sources)
+            if report["invented"]:
+                logger.warning(
+                    "invented citations stripped",
+                    job_id=str(job_id),
+                    invented=report["invented"],
+                )
+                text_body = strip_invented_citations(text_body, report["invented"])
+            await self.emit_event(
+                job_id,
+                "citation_check",
+                {
+                    "valid": report["valid"],
+                    "invented": report["invented"],
+                    "uncitedSources": report["uncited_sources"],
+                    "sourceCount": len(sources),
+                },
+            )
+            return text_body + render_sources_section(sources)
+        except Exception as exc:  # noqa: BLE001 — citations are best-effort
+            logger.warning("citation pass failed", job_id=str(job_id), error=str(exc))
+            return text_body
+
     # ---- S18: Blog handoff ----
 
     @staticmethod
@@ -524,6 +574,9 @@ class JobService:
                     if "description" in line.lower() and ":" in line:
                         excerpt = line.split(":", 1)[1].strip()[:300]
                         break
+            # S33: citation validation + sources section on the draft body.
+            text_body = await self._apply_citations(job_id, text_body)
+
             payload = {
                 "job_id": str(job_id),
                 "user_id": str(user_id),

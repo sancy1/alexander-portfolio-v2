@@ -34,6 +34,10 @@ public sealed record ImportPostRequest(
     [StringLength(300)] string? Title,
     Guid? CategoryId);
 
+/// <summary>S38 schedule/reschedule request.</summary>
+public sealed record SchedulePostRequest(
+    [Required] DateTime? ScheduledAt);
+
 /// <summary>S36 attach a media asset to a post.</summary>
 public sealed record AttachMediaRequest(
     [Required] Guid MediaId,

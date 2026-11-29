@@ -166,7 +166,7 @@ public sealed class InternalController : ControllerBase
     }
 
     /// <summary>
-    /// GET /internal/v1/media?user_id={guid}&q={text}&limit={n}
+    /// GET /internal/v1/media?user_id={guid}&amp;q={text}&amp;limit={n}
     /// Lists a member's active media assets for AI Studio library matching (S37).
     /// </summary>
     [HttpGet("media")]

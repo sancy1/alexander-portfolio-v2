@@ -169,6 +169,7 @@ public sealed class PostService
 
         var from = post.Status;
         var to = PostStatusMachine.EnsureTransition(from, targetStatus);
+        if (from == to) return post; // same-status no-op (S38 exactly-once guard)
 
         // Publish payload needs category + tags (v2.1 §3.2 contract).
         string? categoryName = null;
@@ -208,6 +209,8 @@ public sealed class PostService
         await _db.Database.ExecuteInResilientTransactionAsync(async () =>
         {
             await _db.SaveChangesAsync(ct);
+            // S38: keep scheduled_publications queue in sync with post status.
+            await SyncScheduledPublicationAsync(post, from, to, scheduledAt, ct);
             // Publish is its own event type (S09); other transitions stay blog.post.updated.
             if (to == PostStatus.Published)
             {
@@ -245,6 +248,139 @@ public sealed class PostService
         }, ct);
 
         return post;
+    }
+
+    /// <summary>
+    /// S38: move a scheduled post's time without leaving the scheduled state.
+    /// Updates posts.scheduled_at + the pending queue row; emits blog.post.scheduled.
+    /// </summary>
+    public async Task<Post?> RescheduleAsync(
+        Guid postId, Guid authorId, bool isAdmin, DateTime newScheduledAt, CancellationToken ct = default)
+    {
+        var post = await _db.Posts.FirstOrDefaultAsync(p => p.Id == postId && !p.IsDeleted, ct);
+        if (post is null) return null;
+        if (post.AuthorId != authorId && !isAdmin) return null;
+        if (post.Status != PostStatus.Scheduled)
+            throw new InvalidPostTransitionException(post.Status, "reschedule");
+        if (newScheduledAt <= DateTime.UtcNow)
+            throw new ArgumentException("scheduledAt must be in the future.", nameof(newScheduledAt));
+
+        post.ScheduledAt = newScheduledAt;
+        post.UpdatedAt = DateTime.UtcNow;
+        post.Version += 1;
+
+        await _db.Database.ExecuteInResilientTransactionAsync(async () =>
+        {
+            var pending = await _db.ScheduledPublications
+                .Where(s => s.PostId == post.Id && s.Status == ScheduledPubStatus.Scheduled)
+                .ToListAsync(ct);
+            foreach (var s in pending)
+            {
+                s.ScheduledAt = newScheduledAt;
+                s.NextAttemptAt = newScheduledAt;
+                s.UpdatedAt = DateTime.UtcNow;
+            }
+            if (pending.Count == 0)
+            {
+                _db.ScheduledPublications.Add(new ScheduledPublication
+                {
+                    Id = Guid.NewGuid(),
+                    PostId = post.Id,
+                    AuthorId = post.AuthorId,
+                    ScheduledAt = newScheduledAt,
+                    Status = ScheduledPubStatus.Scheduled,
+                    NextAttemptAt = newScheduledAt,
+                    CreatedAt = DateTime.UtcNow,
+                    UpdatedAt = DateTime.UtcNow,
+                });
+            }
+            await _db.SaveChangesAsync(ct);
+            await _outbox.EmitAsync(
+                post.AuthorId, "user", "blog.post.scheduled", "blog.post.scheduled",
+                new
+                {
+                    postId = post.Id,
+                    title = post.Title,
+                    slug = post.Slug,
+                    authorId = post.AuthorId,
+                    scheduledAt = newScheduledAt,
+                    rescheduled = true,
+                },
+                ct: ct);
+            await _db.SaveChangesAsync(ct);
+        }, ct);
+
+        return post;
+    }
+
+    /// <summary>
+    /// S38: mirror post schedule state into scheduled_publications (worker queue)
+    /// and emit blog.post.scheduled when a post is (re)scheduled.
+    /// </summary>
+    private async Task SyncScheduledPublicationAsync(
+        Post post, string from, string to, DateTime? scheduledAt, CancellationToken ct)
+    {
+        var now = DateTime.UtcNow;
+
+        if (to == PostStatus.Scheduled)
+        {
+            // Cancel any prior pending schedule for this post, then enqueue fresh.
+            var pending = await _db.ScheduledPublications
+                .Where(s => s.PostId == post.Id && s.Status == ScheduledPubStatus.Scheduled)
+                .ToListAsync(ct);
+            foreach (var s in pending)
+            {
+                s.Status = ScheduledPubStatus.Cancelled;
+                s.UpdatedAt = now;
+            }
+            _db.ScheduledPublications.Add(new ScheduledPublication
+            {
+                Id = Guid.NewGuid(),
+                PostId = post.Id,
+                AuthorId = post.AuthorId,
+                ScheduledAt = post.ScheduledAt ?? scheduledAt ?? now,
+                Status = ScheduledPubStatus.Scheduled,
+                NextAttemptAt = post.ScheduledAt ?? scheduledAt,
+                CreatedAt = now,
+                UpdatedAt = now,
+            });
+            await _outbox.EmitAsync(
+                post.AuthorId, "user", "blog.post.scheduled", "blog.post.scheduled",
+                new
+                {
+                    postId = post.Id,
+                    title = post.Title,
+                    slug = post.Slug,
+                    authorId = post.AuthorId,
+                    scheduledAt = post.ScheduledAt ?? scheduledAt,
+                },
+                ct: ct);
+        }
+        else if (from == PostStatus.Scheduled && to != PostStatus.Published)
+        {
+            // Left the scheduled state (cancel / unpublish / archive) — drop pending rows.
+            var pending = await _db.ScheduledPublications
+                .Where(s => s.PostId == post.Id && s.Status == ScheduledPubStatus.Scheduled)
+                .ToListAsync(ct);
+            foreach (var s in pending)
+            {
+                s.Status = ScheduledPubStatus.Cancelled;
+                s.UpdatedAt = now;
+            }
+        }
+
+        if (to == PostStatus.Published)
+        {
+            var due = await _db.ScheduledPublications
+                .Where(s => s.PostId == post.Id && s.Status == ScheduledPubStatus.Scheduled)
+                .ToListAsync(ct);
+            foreach (var s in due)
+            {
+                s.Status = ScheduledPubStatus.Published;
+                s.PublishedAt = post.PublishedAt ?? now;
+                s.UpdatedAt = now;
+            }
+        }
     }
 
     /// <summary>Get a single non-deleted post by id (any status — caller filters for public reads).</summary>

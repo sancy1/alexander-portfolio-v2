@@ -557,6 +557,81 @@ public sealed class PostsController : ControllerBase
         }
     }
 
+    /// <summary>Schedule a post for future publishing (S38). Body: { scheduledAt }.</summary>
+    [HttpPost("{id:guid}/schedule")]
+    [ProducesResponseType(typeof(PostResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> Schedule(Guid id, [FromBody] SchedulePostRequest request, CancellationToken ct)
+    {
+        var auth = _auth.Current;
+        if (!auth.IsAuthenticated) return Unauthorized();
+        if (request.ScheduledAt is null || request.ScheduledAt <= DateTime.UtcNow)
+            return BadRequest(new { error = "scheduledAt must be a future UTC timestamp" });
+
+        try
+        {
+            var post = await _posts.TransitionAsync(id, auth.UserId, auth.IsAdmin,
+                PostStatus.Scheduled, request.ScheduledAt, ct);
+            if (post is null) return NotFound();
+            return Ok(ToResponse(post));
+        }
+        catch (InvalidPostTransitionException ex)
+        {
+            return BadRequest(new { error = ex.Message });
+        }
+    }
+
+    /// <summary>Reschedule an already-scheduled post (S38). Body: { scheduledAt }.</summary>
+    [HttpPut("{id:guid}/schedule")]
+    [ProducesResponseType(typeof(PostResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> Reschedule(Guid id, [FromBody] SchedulePostRequest request, CancellationToken ct)
+    {
+        var auth = _auth.Current;
+        if (!auth.IsAuthenticated) return Unauthorized();
+        if (request.ScheduledAt is null || request.ScheduledAt <= DateTime.UtcNow)
+            return BadRequest(new { error = "scheduledAt must be a future UTC timestamp" });
+
+        try
+        {
+            var post = await _posts.RescheduleAsync(id, auth.UserId, auth.IsAdmin, request.ScheduledAt.Value, ct);
+            if (post is null) return NotFound();
+            return Ok(ToResponse(post));
+        }
+        catch (InvalidPostTransitionException ex)
+        {
+            return BadRequest(new { error = ex.Message });
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { error = ex.Message });
+        }
+    }
+
+    /// <summary>Cancel a scheduled post — returns it to draft (S38).</summary>
+    [HttpDelete("{id:guid}/schedule")]
+    [ProducesResponseType(typeof(PostResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> CancelSchedule(Guid id, CancellationToken ct)
+    {
+        var auth = _auth.Current;
+        if (!auth.IsAuthenticated) return Unauthorized();
+
+        try
+        {
+            var post = await _posts.TransitionAsync(id, auth.UserId, auth.IsAdmin,
+                PostStatus.Draft, scheduledAt: null, ct);
+            if (post is null) return NotFound();
+            return Ok(ToResponse(post));
+        }
+        catch (InvalidPostTransitionException ex)
+        {
+            return BadRequest(new { error = ex.Message });
+        }
+    }
+
     /// <summary>List version snapshots for a post (owner/admin).</summary>
     [HttpGet("{id:guid}/versions")]
     [ProducesResponseType(StatusCodes.Status200OK)]

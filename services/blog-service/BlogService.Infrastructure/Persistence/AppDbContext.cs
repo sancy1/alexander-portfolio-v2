@@ -42,6 +42,15 @@ public class AppDbContext : DbContext
     public DbSet<CollectionItem> CollectionItems => Set<CollectionItem>();
     public DbSet<ReadingHistory> ReadingHistory => Set<ReadingHistory>();
 
+    // Newsletter (S21)
+    public DbSet<NewsletterSubscription> NewsletterSubscriptions => Set<NewsletterSubscription>();
+
+    // Reports (S24)
+    public DbSet<Report> Reports => Set<Report>();
+
+    // User settings (S26)
+    public DbSet<UserSettings> UserSettings => Set<UserSettings>();
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         base.OnModelCreating(modelBuilder);

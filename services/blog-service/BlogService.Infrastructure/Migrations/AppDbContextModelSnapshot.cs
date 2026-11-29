@@ -469,6 +469,56 @@ namespace BlogService.Infrastructure.Migrations
                         });
                 });
 
+            modelBuilder.Entity("BlogService.Domain.Entities.NewsletterSubscription", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("id")
+                        .HasDefaultValueSql("gen_random_uuid()");
+
+                    b.Property<string>("ConfirmToken")
+                        .HasColumnType("varchar(100)")
+                        .HasColumnName("confirm_token");
+
+                    b.Property<bool>("Confirmed")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false)
+                        .HasColumnName("confirmed");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamptz")
+                        .HasColumnName("created_at")
+                        .HasDefaultValueSql("now()");
+
+                    b.Property<string>("Email")
+                        .IsRequired()
+                        .HasColumnType("varchar(320)")
+                        .HasColumnName("email");
+
+                    b.Property<DateTime?>("UnsubscribedAt")
+                        .HasColumnType("timestamptz")
+                        .HasColumnName("unsubscribed_at");
+
+                    b.Property<Guid?>("UserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("user_id");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ConfirmToken")
+                        .HasDatabaseName("ix_newsletter_token");
+
+                    b.HasIndex("Email")
+                        .IsUnique()
+                        .HasDatabaseName("ux_newsletter_email")
+                        .HasFilter("unsubscribed_at IS NULL");
+
+                    b.ToTable("newsletter_subscriptions", "blog");
+                });
+
             modelBuilder.Entity("BlogService.Domain.Entities.OutboxMessage", b =>
                 {
                     b.Property<Guid>("Id")
@@ -1088,6 +1138,69 @@ namespace BlogService.Infrastructure.Migrations
                     b.ToTable("reading_history", "blog");
                 });
 
+            modelBuilder.Entity("BlogService.Domain.Entities.Report", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("id")
+                        .HasDefaultValueSql("gen_random_uuid()");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamptz")
+                        .HasColumnName("created_at")
+                        .HasDefaultValueSql("now()");
+
+                    b.Property<string>("Reason")
+                        .IsRequired()
+                        .HasColumnType("varchar(500)")
+                        .HasColumnName("reason");
+
+                    b.Property<Guid>("ReporterId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("reporter_id");
+
+                    b.Property<DateTime?>("ResolvedAt")
+                        .HasColumnType("timestamptz")
+                        .HasColumnName("resolved_at");
+
+                    b.Property<Guid?>("ResolvedBy")
+                        .HasColumnType("uuid")
+                        .HasColumnName("resolved_by");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("varchar(20)")
+                        .HasDefaultValue("open")
+                        .HasColumnName("status");
+
+                    b.Property<Guid>("TargetId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("target_id");
+
+                    b.Property<string>("TargetType")
+                        .IsRequired()
+                        .HasColumnType("varchar(20)")
+                        .HasColumnName("target_type");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Status", "CreatedAt")
+                        .HasDatabaseName("ix_reports_status");
+
+                    b.HasIndex("TargetType", "TargetId")
+                        .HasDatabaseName("ix_reports_target");
+
+                    b.ToTable("reports", "blog", t =>
+                        {
+                            t.HasCheckConstraint("chk_reports_status", "status IN ('open','resolved','dismissed')");
+
+                            t.HasCheckConstraint("chk_reports_target", "target_type IN ('post','comment')");
+                        });
+                });
+
             modelBuilder.Entity("BlogService.Domain.Entities.Tag", b =>
                 {
                     b.Property<Guid>("Id")
@@ -1152,6 +1265,44 @@ namespace BlogService.Infrastructure.Migrations
                             t.HasCheckConstraint("chk_tags_post_count", "post_count >= 0");
 
                             t.HasCheckConstraint("chk_tags_slug", "slug ~ '^[a-z0-9]+(?:-[a-z0-9]+)*$'");
+                        });
+                });
+
+            modelBuilder.Entity("BlogService.Domain.Entities.UserSettings", b =>
+                {
+                    b.Property<Guid>("UserId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("user_id");
+
+                    b.Property<string>("DefaultSort")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("varchar(20)")
+                        .HasDefaultValue("newest")
+                        .HasColumnName("default_sort");
+
+                    b.Property<bool>("NewsletterOptIn")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false)
+                        .HasColumnName("newsletter_opt_in");
+
+                    b.Property<bool>("ShowReadingTime")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(true)
+                        .HasColumnName("show_reading_time");
+
+                    b.Property<DateTime?>("UpdatedAt")
+                        .HasColumnType("timestamptz")
+                        .HasColumnName("updated_at");
+
+                    b.HasKey("UserId");
+
+                    b.ToTable("user_settings", "blog", t =>
+                        {
+                            t.HasCheckConstraint("chk_settings_sort", "default_sort IN ('newest','popular','trending','oldest')");
                         });
                 });
 

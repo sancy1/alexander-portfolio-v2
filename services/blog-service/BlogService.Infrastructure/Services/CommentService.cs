@@ -4,6 +4,7 @@
 //           counter maintenance on posts.comment_count.
 
 using BlogService.Application.Interfaces;
+using BlogService.Application.Interfaces.Messaging;
 using BlogService.Domain.Entities;
 using BlogService.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
@@ -17,11 +18,13 @@ public sealed class CommentService
 
     private readonly AppDbContext _db;
     private readonly IContentSanitizer _sanitizer;
+    private readonly IOutboxEmitter _outbox;
 
-    public CommentService(AppDbContext db, IContentSanitizer sanitizer)
+    public CommentService(AppDbContext db, IContentSanitizer sanitizer, IOutboxEmitter outbox)
     {
         _db = db;
         _sanitizer = sanitizer;
+        _outbox = outbox;
     }
 
     /// <summary>List visible comments for a published post, threaded (2 levels deep).</summary>
@@ -65,6 +68,9 @@ public sealed class CommentService
         await _db.Database.ExecuteSqlAsync(
             $"UPDATE blog.posts SET comment_count = comment_count + 1 WHERE id = {postId}", ct);
         await _db.SaveChangesAsync(ct);
+        await _outbox.EmitAsync(
+            authorId, "user", "blog.comment.created", "blog.comment.created",
+            new { commentId = comment.Id, postId, authorId, parentId }, ct: ct);
         return comment;
     }
 

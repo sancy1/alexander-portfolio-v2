@@ -3,6 +3,7 @@
 // purpose:  Reactions, bookmarks, follows (S22). One row per (post,user);
 //           counters on posts updated atomically in the same transaction.
 
+using BlogService.Application.Interfaces.Messaging;
 using BlogService.Domain.Entities;
 using BlogService.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
@@ -12,8 +13,13 @@ namespace BlogService.Infrastructure.Services;
 public sealed class EngagementService
 {
     private readonly AppDbContext _db;
+    private readonly IOutboxEmitter _outbox;
 
-    public EngagementService(AppDbContext db) => _db = db;
+    public EngagementService(AppDbContext db, IOutboxEmitter outbox)
+    {
+        _db = db;
+        _outbox = outbox;
+    }
 
     // ---- reactions ----
 
@@ -56,6 +62,12 @@ public sealed class EngagementService
 
         await _db.SaveChangesAsync(ct);
         var mine = oldType == type ? null : type;
+        if (mine is not null)
+        {
+            await _outbox.EmitAsync(
+                userId, "user", "blog.post.reaction", "blog.post.reaction",
+                new { postId, userId, type = mine }, ct: ct);
+        }
         var counts = await _db.Posts.AsNoTracking()
             .Where(p => p.Id == postId)
             .Select(p => new { p.LikeCount, p.DislikeCount })
@@ -130,6 +142,9 @@ public sealed class EngagementService
         {
             _db.Follows.Add(new Follow { FollowerId = followerId, FolloweeId = followeeId, CreatedAt = DateTime.UtcNow });
             await _db.SaveChangesAsync(ct);
+            await _outbox.EmitAsync(
+                followerId, "user", "blog.user.followed", "blog.user.followed",
+                new { followerId, followeeId }, ct: ct);
             return true;
         }
         _db.Follows.Remove(existing);

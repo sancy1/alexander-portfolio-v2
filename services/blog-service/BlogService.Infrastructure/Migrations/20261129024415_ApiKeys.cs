@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using Microsoft.EntityFrameworkCore.Migrations;
 
 #nullable disable
@@ -244,8 +244,7 @@ namespace BlogService.Infrastructure.Migrations
                 schema: "blog",
                 table: "idempotency_records",
                 columns: new[] { "user_id", "idempotency_key", "route" },
-                unique: true,
-                filter: "expires_at > now()");
+                unique: true);
 
             migrationBuilder.CreateIndex(
                 name: "ix_newsletter_token",

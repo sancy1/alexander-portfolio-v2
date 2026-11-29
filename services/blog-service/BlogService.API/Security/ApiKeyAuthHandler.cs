@@ -40,17 +40,17 @@ public sealed class ApiKeyAuthHandler : AuthenticationHandler<AuthenticationSche
             return AuthenticateResult.NoResult();
         }
 
-        // S31: per-IP brute-force limit — 60 auth attempts/min/IP. Beyond that,
-        // fail fast WITHOUT the DB lookup so key guessing can't hammer the database.
-        var ip = Context.Connection.RemoteIpAddress?.ToString() ?? "unknown";
-        if (!await _limiter.TryAcquireAsync("apikey-auth", ip, 60, TimeSpan.FromMinutes(1), Context.RequestAborted))
-        {
-            return AuthenticateResult.Fail("Too many authentication attempts");
-        }
-
         var key = await _keys.AuthenticateAsync(raw.ToString(), Context.RequestAborted);
         if (key is null)
         {
+            // S31: per-IP brute-force limit on FAILED attempts only — 60/min/IP.
+            // Valid keys are governed by their rate-limit tier instead, so legit
+            // high-rate clients aren't capped at 60 req/min.
+            var ip = Context.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+            if (!await _limiter.TryAcquireAsync("apikey-auth-fail", ip, 60, TimeSpan.FromMinutes(1), Context.RequestAborted))
+            {
+                return AuthenticateResult.Fail("Too many authentication attempts");
+            }
             return AuthenticateResult.Fail("Invalid or expired API key");
         }
 

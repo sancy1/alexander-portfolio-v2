@@ -115,8 +115,7 @@ public sealed class IdempotencyRecordConfiguration : IEntityTypeConfiguration<Id
         b.Property(r => r.ResponseBody).HasColumnName("response_body").HasColumnType("jsonb").IsRequired();
         b.Property(r => r.CreatedAt).HasColumnName("created_at").IsRequired();
         b.Property(r => r.ExpiresAt).HasColumnName("expires_at").IsRequired();
-        b.HasIndex(r => new { r.UserId, r.IdempotencyKey, r.Route }).IsUnique()
-            .HasFilter("expires_at > now()");
+        b.HasIndex(r => new { r.UserId, r.IdempotencyKey, r.Route }).IsUnique();
         b.HasIndex(r => r.ExpiresAt);
     }
 }

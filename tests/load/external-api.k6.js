@@ -32,7 +32,7 @@ const headers = {
 
 export default function () {
   // Read-heavy mix: public feed + own posts list
-  const feed = http.get(`${BASE_URL}/api/v1/posts?limit=10`);
+  const feed = http.get(`${BASE_URL}/api/v1/blog/posts?limit=10`);
   check(feed, { 'feed 200': (r) => r.status === 200 });
 
   const posts = http.get(`${BASE_URL}/api/v1/external/posts?limit=20`, { headers });

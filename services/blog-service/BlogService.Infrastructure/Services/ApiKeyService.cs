@@ -20,7 +20,7 @@ public sealed class ApiKeyService
         "posts:read", "posts:create", "posts:update", "posts:delete",
         "posts:publish", "posts:schedule",
         "comments:read", "comments:create", "comments:moderate",
-        "media:read", "media:upload",
+        "media:read", "media:upload", "media:delete",
         "analytics:read", "profile:read",
     };
 

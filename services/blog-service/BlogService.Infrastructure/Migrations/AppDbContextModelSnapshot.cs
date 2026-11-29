@@ -123,14 +123,7 @@ namespace BlogService.Infrastructure.Migrations
 
                     b.HasIndex("UserId");
 
-                    b.ToTable("api_keys", "blog", t =>
-                        {
-                            t.HasCheckConstraint("ck_api_keys_env", "environment IN ('live','test')");
-
-                            t.HasCheckConstraint("ck_api_keys_status", "status IN ('active','suspended','revoked')");
-
-                            t.HasCheckConstraint("ck_api_keys_tier", "rate_limit_tier IN ('free','standard','trusted')");
-                        });
+                    b.ToTable("api_keys", "blog");
                 });
 
             modelBuilder.Entity("BlogService.Domain.Entities.ApiKeyAuditLog", b =>
@@ -747,6 +740,83 @@ namespace BlogService.Infrastructure.Migrations
 
                             t.HasCheckConstraint("chk_inbox_retry_count", "retry_count >= 0");
                         });
+                });
+
+            modelBuilder.Entity("BlogService.Domain.Entities.MediaAsset", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<string>("AltText")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)")
+                        .HasColumnName("alt_text");
+
+                    b.Property<string>("ContentType")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)")
+                        .HasColumnName("content_type");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<DateTime?>("DeletedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("deleted_at");
+
+                    b.Property<string>("FileName")
+                        .IsRequired()
+                        .HasMaxLength(255)
+                        .HasColumnType("character varying(255)")
+                        .HasColumnName("file_name");
+
+                    b.Property<long>("FileSize")
+                        .HasColumnType("bigint")
+                        .HasColumnName("file_size");
+
+                    b.Property<string>("Folder")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)")
+                        .HasColumnName("folder");
+
+                    b.Property<string>("ImageKitFileId")
+                        .IsRequired()
+                        .HasMaxLength(255)
+                        .HasColumnType("character varying(255)")
+                        .HasColumnName("imagekit_file_id");
+
+                    b.Property<bool>("IsActive")
+                        .HasColumnType("boolean")
+                        .HasColumnName("is_active");
+
+                    b.Property<Guid>("OwnerId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("owner_id");
+
+                    b.Property<string>("ThumbnailUrl")
+                        .HasMaxLength(1024)
+                        .HasColumnType("character varying(1024)")
+                        .HasColumnName("thumbnail_url");
+
+                    b.Property<string>("Url")
+                        .IsRequired()
+                        .HasMaxLength(1024)
+                        .HasColumnType("character varying(1024)")
+                        .HasColumnName("url");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ImageKitFileId")
+                        .IsUnique();
+
+                    b.HasIndex("OwnerId");
+
+                    b.ToTable("media_assets", "blog");
                 });
 
             modelBuilder.Entity("BlogService.Domain.Entities.NewsletterSubscription", b =>

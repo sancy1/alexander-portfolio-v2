@@ -59,6 +59,9 @@ public class AppDbContext : DbContext
     public DbSet<ApiKeyIpRule> ApiKeyIpRules => Set<ApiKeyIpRule>();
     public DbSet<IdempotencyRecord> IdempotencyRecords => Set<IdempotencyRecord>();
 
+    // Media (S29 — ImageKit-hosted assets)
+    public DbSet<MediaAsset> MediaAssets => Set<MediaAsset>();
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         base.OnModelCreating(modelBuilder);

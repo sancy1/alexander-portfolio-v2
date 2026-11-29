@@ -217,6 +217,15 @@ builder.Services.AddPortfolioResilience(b =>
         p.Circuit.OpenDurationSeconds = 60;
         p.Timeout.TimeoutMs = 120000;
     });
+
+    b.AddPolicy("imagekit-api", p =>
+    {
+        p.Retry.MaxAttempts = 3;
+        p.Retry.BaseDelayMs = 200;
+        p.Circuit.FailureThreshold = 5;
+        p.Circuit.OpenDurationSeconds = 30;
+        p.Timeout.TimeoutMs = 30000;
+    });
 });
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen();
@@ -261,6 +270,8 @@ builder.Services.AddScoped<BlogService.Infrastructure.Services.CommentService>()
 builder.Services.AddScoped<BlogService.Infrastructure.Services.CollectionService>();
 builder.Services.AddScoped<BlogService.Infrastructure.Services.ApiKeyService>();
 builder.Services.AddScoped<BlogService.Infrastructure.Services.IdempotencyService>();
+builder.Services.AddScoped<BlogService.Infrastructure.Services.MediaService>();
+builder.Services.AddScoped<BlogService.Infrastructure.Services.ImageKitService>();
 builder.Services.AddScoped<BlogService.API.Security.IApiKeyContext,
                            BlogService.API.Security.ApiKeyContextAccessor>();
 builder.Services.AddSingleton<BlogService.Application.Interfaces.IContentSanitizer,
@@ -296,6 +307,13 @@ builder.Services.AddHttpClient("ai-studio", client =>
     client.Timeout = TimeSpan.FromSeconds(120);
 })
 .AddResilientHandler("ai-studio-api");
+
+// Named HttpClient for ImageKit uploads (blog media, folder "blog")
+builder.Services.AddHttpClient("imagekit-api", client =>
+{
+    client.Timeout = TimeSpan.FromSeconds(30);
+})
+.AddResilientHandler("imagekit-api");
 
 builder.Services.AddSingleton<IRedisConnectionManager, RedisConnectionManager>();
 builder.Services.AddSingleton<IRedisStartupVerifier, RedisStartupVerifier>();

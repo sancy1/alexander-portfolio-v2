@@ -54,6 +54,8 @@ class ModelEntry:
     adapter: str
     base_url: str | None
     model_kwargs: dict[str, Any] = field(default_factory=dict)
+    custom: bool = False  # user-supplied provider (key resolved per-user)
+    api_key: str | None = field(default=None, repr=False)  # BYOK plaintext, memory only
 
     @property
     def key(self) -> str:
@@ -68,9 +70,13 @@ class ModelRouter:
         session: AsyncSession,
         api_keys: dict[str, str] | None = None,
         cooldown_seconds: float | None = None,
+        user_id: Any = None,  # uuid.UUID | None — enables user model groups
+        custom_service: Any = None,  # CustomProviderService | None
     ) -> None:
         self._session = session
         self._api_keys = api_keys or {}
+        self._user_id = user_id
+        self._custom_service = custom_service
         self._cooldown_secs = (
             cooldown_seconds
             if cooldown_seconds is not None
@@ -91,7 +97,7 @@ class ModelRouter:
 
     def _get_provider(self, entry: ModelEntry) -> Provider:
         if entry.key not in self._providers:
-            api_key = self._api_keys.get(entry.provider_name)
+            api_key = entry.api_key or self._api_keys.get(entry.provider_name)
             if entry.adapter == "anthropic":
                 self._providers[entry.key] = AnthropicProvider(api_key=api_key)
             elif entry.adapter == "fake":
@@ -102,6 +108,45 @@ class ModelRouter:
                     api_key=api_key,
                 )
         return self._providers[entry.key]
+
+    async def _user_candidates(self, role: str) -> list[ModelEntry]:
+        """User-supplied model groups merged into the rotation queue."""
+        if not self._user_id or not self._custom_service:
+            return []
+        from app.domain.models import UserAIModel, UserAIProvider
+        from sqlalchemy import select as sa_select
+
+        result = await self._session.execute(
+            sa_select(UserAIModel, UserAIProvider)
+            .join(UserAIProvider, UserAIProvider.id == UserAIModel.user_provider_id)
+            .where(
+                UserAIModel.user_id == self._user_id,
+                UserAIModel.role == role,
+                UserAIModel.enabled.is_(True),
+                UserAIProvider.status == "active",
+            )
+            .order_by(UserAIModel.priority)
+        )
+        entries: list[ModelEntry] = []
+        for model, provider in result.all():
+            api_key = await self._custom_service.get_key_for_generation(
+                self._user_id, provider.name
+            )
+            entries.append(
+                ModelEntry(
+                    provider_name=f"user:{provider.name}",
+                    model_name=model.model_name,
+                    role=model.role,
+                    context_window=model.context_window,
+                    priority=model.priority,
+                    adapter=provider.adapter,
+                    base_url=provider.base_url,
+                    model_kwargs=model.model_kwargs or {},
+                    custom=True,
+                    api_key=api_key,
+                )
+            )
+        return entries
 
     def _eligible(self, entry: ModelEntry, now: float) -> bool:
         """Cooldown expired AND provider circuit not open."""
@@ -127,6 +172,12 @@ class ModelRouter:
         )
 
     async def _candidates(self, role: str = "primary") -> list[ModelEntry]:
+        platform = await self._platform_candidates(role)
+        user = await self._user_candidates(role)
+        # Merge platform + user groups; lower priority number = tried first
+        return sorted(platform + user, key=lambda e: e.priority)
+
+    async def _platform_candidates(self, role: str) -> list[ModelEntry]:
         rows = (
             (
                 await self._session.execute(
@@ -203,7 +254,7 @@ class ModelRouter:
                     prompt,
                     max_tokens=max_tokens,
                     temperature=temperature,
-                    api_key=api_key,
+                    api_key=api_key or entry.api_key,
                     **call_kwargs,
                 )
             except pybreaker.CircuitBreakerError:

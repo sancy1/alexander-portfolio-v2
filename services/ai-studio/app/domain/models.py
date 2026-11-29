@@ -1,4 +1,5 @@
-"""user_provider_keys + ai_audit (S13)."""
+﻿"""user_provider_keys + ai_audit (S13)."""
+
 from __future__ import annotations
 
 import uuid
@@ -19,12 +20,14 @@ class UserProviderKey(Base):
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     user_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False, index=True)
     provider_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("ai_studio.ai_providers.id", ondelete="CASCADE"), nullable=False
+        UUID(as_uuid=True),
+        ForeignKey("ai_providers.id", ondelete="CASCADE"),
+        nullable=False,
     )
     # Envelope-encrypted credential material
     ciphertext: Mapped[bytes] = mapped_column(Text, nullable=False)  # base64
-    nonce: Mapped[bytes] = mapped_column(Text, nullable=False)       # base64
-    auth_tag: Mapped[bytes] = mapped_column(Text, nullable=False)    # base64
+    nonce: Mapped[bytes] = mapped_column(Text, nullable=False)  # base64
+    auth_tag: Mapped[bytes] = mapped_column(Text, nullable=False)  # base64
     key_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     key_fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
     masked_hint: Mapped[str] = mapped_column(String(20), nullable=False)
@@ -34,7 +37,11 @@ class UserProviderKey(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
-    provider = relationship("AIProvider", lazy="joined")
+    provider = relationship(
+        "AIProvider",
+        primaryjoin="UserProviderKey.provider_id == AIProvider.id",
+        lazy="joined",
+    )
 
 
 class AIProvider(Base):
@@ -54,7 +61,9 @@ class AIModel(Base):
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     provider_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("ai_studio.ai_providers.id", ondelete="CASCADE"), nullable=False
+        UUID(as_uuid=True),
+        ForeignKey("ai_providers.id", ondelete="CASCADE"),
+        nullable=False,
     )
     model_name: Mapped[str] = mapped_column(String(200), nullable=False)
     role: Mapped[str] = mapped_column(String(20), default="primary")
@@ -65,6 +74,46 @@ class AIModel(Base):
     output_price_per_1m: Mapped[float] = mapped_column(default=0.0)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     priority: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class UserAIProvider(Base):
+    __tablename__ = "user_ai_providers"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(100), nullable=False)
+    adapter: Mapped[str] = mapped_column(String(50), default="openai-compatible")
+    base_url: Mapped[str] = mapped_column(String(500), nullable=False)
+    ciphertext: Mapped[str | None] = mapped_column(Text)
+    nonce: Mapped[str | None] = mapped_column(Text)
+    auth_tag: Mapped[str | None] = mapped_column(Text)
+    key_version: Mapped[int | None] = mapped_column(Integer)
+    key_fingerprint: Mapped[str | None] = mapped_column(String(64))
+    masked_hint: Mapped[str | None] = mapped_column(String(20))
+    status: Mapped[str] = mapped_column(String(20), default="active")
+    validated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class UserAIModel(Base):
+    __tablename__ = "user_ai_models"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False, index=True)
+    user_provider_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("user_ai_providers.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    model_name: Mapped[str] = mapped_column(String(200), nullable=False)
+    role: Mapped[str] = mapped_column(String(20), default="primary")
+    priority: Mapped[int] = mapped_column(Integer, default=0)
+    context_window: Mapped[int] = mapped_column(Integer, default=8192)
+    model_kwargs: Mapped[dict] = mapped_column(JSONB, default=dict)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 

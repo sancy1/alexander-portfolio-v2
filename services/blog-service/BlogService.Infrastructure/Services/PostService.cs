@@ -285,7 +285,7 @@ public sealed class PostService
         }
         if (!string.IsNullOrWhiteSpace(q))
         {
-            var term = $"%{q.Trim()}%";
+            var term = $"%{q.Trim()[..Math.Min(q.Trim().Length, 200)]}%";
             query = query.Where(p =>
                 EF.Functions.ILike(p.Title, term)
                 || (p.Excerpt != null && EF.Functions.ILike(p.Excerpt, term))
@@ -328,7 +328,7 @@ public sealed class PostService
     {
         limit = Math.Clamp(limit, 1, 10);
         var post = await _db.Posts.AsNoTracking()
-            .FirstOrDefaultAsync(p => p.Id == postId && !p.IsDeleted, ct);
+            .FirstOrDefaultAsync(p => p.Id == postId && p.Status == PostStatus.Published && !p.IsDeleted, ct);
         if (post is null) return Array.Empty<Post>();
 
         var tagIds = await _db.PostTags.AsNoTracking()

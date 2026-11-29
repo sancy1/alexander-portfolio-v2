@@ -111,6 +111,79 @@ class JobService:
             .one()
         )
         await self._session.commit()
+        await self.emit_event(row["id"], "queued", {"role": role})
+        return _row_to_view(row)
+
+    async def emit_event(self, job_id: uuid.UUID, event_type: str, data: dict) -> None:
+        """Persist a job event with monotonic per-job seq (SSE replay source)."""
+        await self._session.execute(
+            text(
+                """
+                INSERT INTO ai_studio.ai_job_events (job_id, seq, event_type, data)
+                SELECT :jid, COALESCE(MAX(seq), 0) + 1, :etype, CAST(:data AS jsonb)
+                FROM ai_studio.ai_job_events WHERE job_id = :jid
+                """
+            ),
+            {"jid": job_id, "etype": event_type, "data": json.dumps(data)},
+        )
+
+    async def get_events(
+        self, job_id: uuid.UUID, after_seq: int = 0, limit: int = 200
+    ) -> list[dict]:
+        rows = (
+            (
+                await self._session.execute(
+                    text(
+                        """
+                    SELECT seq, event_type, data, created_at
+                    FROM ai_studio.ai_job_events
+                    WHERE job_id = :jid AND seq > :after
+                    ORDER BY seq LIMIT :lim
+                    """
+                    ),
+                    {"jid": job_id, "after": after_seq, "lim": limit},
+                )
+            )
+            .mappings()
+            .all()
+        )
+        return [
+            {
+                "seq": r["seq"],
+                "type": r["event_type"],
+                "data": r["data"],
+                "createdAt": r["created_at"].isoformat() if r["created_at"] else None,
+            }
+            for r in rows
+        ]
+
+    async def retry(self, user_id: uuid.UUID, job_id: uuid.UUID) -> JobView:
+        """Requeue a failed/cancelled job (attempts reset)."""
+        row = (
+            (
+                await self._session.execute(
+                    text(
+                        f"""
+                    UPDATE ai_studio.generation_jobs
+                    SET status = 'queued', attempts = 0, error_code = NULL,
+                        error_message = NULL, result_text = NULL,
+                        started_at = NULL, finished_at = NULL, updated_at = now()
+                    WHERE id = :id AND user_id = :uid
+                      AND status IN ('failed', 'cancelled')
+                    RETURNING {_JOB_COLS}
+                    """
+                    ),
+                    {"id": job_id, "uid": user_id},
+                )
+            )
+            .mappings()
+            .first()
+        )
+        if not row:
+            raise JobError("JOB_NOT_RETRYABLE", "job not found or not in a retryable state", 409)
+        await self._session.commit()
+        await self.emit_event(job_id, "retried", {})
+        await self._session.commit()
         return _row_to_view(row)
 
     async def get(self, user_id: uuid.UUID, job_id: uuid.UUID) -> JobView:
@@ -197,6 +270,9 @@ class JobService:
             .first()
         )
         await self._session.commit()
+        if row:
+            await self.emit_event(row["id"], "running", {"attempt": row["attempts"]})
+            await self._session.commit()
         return dict(row) if row else None
 
     async def execute_job(self, job: dict) -> None:
@@ -248,11 +324,28 @@ class JobService:
                 pt=completion.prompt_tokens,
                 ct=completion.completion_tokens,
             )
+            await self.emit_event(
+                job_id,
+                "succeeded",
+                {
+                    "provider": entry.provider_name,
+                    "model": entry.model_name,
+                    "promptTokens": completion.prompt_tokens,
+                    "completionTokens": completion.completion_tokens,
+                },
+            )
+            await self._session.commit()
             await self._emit_completed(
                 job_id, user_id, entry.provider_name, entry.model_name, completion
             )
         except AllModelsRateLimitedError as exc:
             await self._fail_or_retry(job, "RATE_LIMITED", str(exc)[:500])
+            await self.emit_event(
+                job_id,
+                "retrying" if job["attempts"] < job["max_attempts"] else "failed",
+                {"code": "RATE_LIMITED"},
+            )
+            await self._session.commit()
         except UsageLimitExceeded as exc:
             await self._finish(
                 job_id, status="failed", error_code=exc.code, error_message=str(exc)[:500]
@@ -260,6 +353,12 @@ class JobService:
         except Exception as exc:  # job-level failure boundary
             logger.exception("job failed", job_id=str(job_id))
             await self._fail_or_retry(job, "GENERATION_FAILED", str(exc)[:500])
+            await self.emit_event(
+                job_id,
+                "retrying" if job["attempts"] < job["max_attempts"] else "failed",
+                {"code": "GENERATION_FAILED"},
+            )
+            await self._session.commit()
 
     async def _fail_or_retry(self, job: dict, code: str, message: str) -> None:
         if job["attempts"] < job["max_attempts"]:

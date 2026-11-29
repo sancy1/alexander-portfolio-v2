@@ -109,3 +109,66 @@ async def cancel_job(
         raise HTTPException(
             status_code=exc.status, detail={"code": exc.code, "message": str(exc)}
         ) from exc
+
+
+@router.post("/{job_id}/retry")
+async def retry_job(
+    job_id: uuid.UUID, user: AuthUser = Depends(get_current_user), svc: JobService = Depends(_svc)
+):
+    try:
+        return _job_json(await svc.retry(user.user_id, job_id))
+    except JobError as exc:
+        raise HTTPException(
+            status_code=exc.status, detail={"code": exc.code, "message": str(exc)}
+        ) from exc
+
+
+_TERMINAL = {"succeeded", "failed", "cancelled"}
+
+
+@router.get("/{job_id}/stream")
+async def stream_job(
+    job_id: uuid.UUID,
+    after_seq: int = Query(default=0, ge=0),
+    user: AuthUser = Depends(get_current_user),
+    svc: JobService = Depends(_svc),
+):
+    """SSE replay of persisted job events; reconnect with after_seq to resume."""
+    import asyncio
+    import json as _json
+
+    from fastapi.responses import StreamingResponse
+
+    try:
+        await svc.get(user.user_id, job_id)  # ownership check
+    except JobError as exc:
+        raise HTTPException(
+            status_code=exc.status, detail={"code": exc.code, "message": str(exc)}
+        ) from exc
+
+    async def event_stream():
+        seq = after_seq
+        idle = 0
+        while True:
+            events = await svc.get_events(job_id, after_seq=seq)
+            for ev in events:
+                seq = ev["seq"]
+                yield f"id: {seq}\nevent: {ev['type']}\ndata: {_json.dumps(ev['data'])}\n\n"
+                if ev["type"] in _TERMINAL:
+                    yield "event: done\ndata: {}\n\n"
+                    return
+            job = await svc.get(user.user_id, job_id)
+            if job.status in _TERMINAL:
+                yield f"event: done\ndata: {_json.dumps({'status': job.status})}\n\n"
+                return
+            idle += 1
+            if idle > 300:  # ~5 min max stream lifetime
+                yield "event: timeout\ndata: {}\n\n"
+                return
+            await asyncio.sleep(1.0)
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )

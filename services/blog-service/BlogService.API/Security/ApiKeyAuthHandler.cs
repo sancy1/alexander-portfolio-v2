@@ -42,6 +42,13 @@ public sealed class ApiKeyAuthHandler : AuthenticationHandler<AuthenticationSche
             return AuthenticateResult.Fail("Invalid or expired API key");
         }
 
+        // Optional CIDR allowlist (S29).
+        var remoteIp = Context.Connection.RemoteIpAddress;
+        if (!ApiKeyService.IpAllowed(key, remoteIp))
+        {
+            return AuthenticateResult.Fail("Source IP not allowed for this key");
+        }
+
         var claims = new List<Claim>
         {
             new(ClaimTypes.NameIdentifier, key.UserId.ToString()),

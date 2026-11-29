@@ -84,4 +84,62 @@ public sealed class ApiKeysController : ControllerBase
         var ok = await _keys.RevokeAsync(id, UserId, _auth.Current.IsAdmin, request?.Reason, ct);
         return ok ? NoContent() : NotFound();
     }
+
+    public sealed record RotateKeyRequest(int OverlapHours = 0);
+    public sealed record SuspendKeyRequest(string? Reason);
+    public sealed record IpRuleRequest(string Cidr);
+
+    /// <summary>Rotate a key. overlapHours=0 revokes the old key immediately; &gt;0 gives an overlap window.</summary>
+    [HttpPost("{id:guid}/rotate")]
+    [ProducesResponseType(StatusCodes.Status201Created)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> Rotate(Guid id, [FromBody] RotateKeyRequest? request, CancellationToken ct)
+    {
+        var result = await _keys.RotateAsync(id, UserId, _auth.Current.IsAdmin, request?.OverlapHours ?? 0, ct);
+        if (result is null) return NotFound();
+        var (key, fullKey) = result.Value;
+        return CreatedAtAction(nameof(List), new { id = key.Id, key = fullKey, keyDto = ToDto(key) });
+    }
+
+    /// <summary>Suspend a key (owner or admin).</summary>
+    [HttpPost("{id:guid}/suspend")]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> Suspend(Guid id, [FromBody] SuspendKeyRequest? request, CancellationToken ct)
+    {
+        var ok = await _keys.SetSuspendedAsync(id, UserId, _auth.Current.IsAdmin, true, request?.Reason, ct);
+        return ok ? NoContent() : NotFound();
+    }
+
+    /// <summary>Resume a suspended key (owner or admin).</summary>
+    [HttpPost("{id:guid}/resume")]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> Resume(Guid id, CancellationToken ct)
+    {
+        var ok = await _keys.SetSuspendedAsync(id, UserId, _auth.Current.IsAdmin, false, null, ct);
+        return ok ? NoContent() : NotFound();
+    }
+
+    /// <summary>Add a CIDR allowlist rule to a key.</summary>
+    [HttpPost("{id:guid}/ip-rules")]
+    [ProducesResponseType(StatusCodes.Status201Created)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> AddIpRule(Guid id, [FromBody] IpRuleRequest request, CancellationToken ct)
+    {
+        var ok = await _keys.AddIpRuleAsync(id, UserId, _auth.Current.IsAdmin, request.Cidr, ct);
+        if (!ok) return NotFound();
+        return Created($"/api/v1/me/api-keys/{id}", new { cidr = request.Cidr });
+    }
+
+    /// <summary>Remove an IP rule from a key.</summary>
+    [HttpDelete("{id:guid}/ip-rules/{ruleId:guid}")]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> RemoveIpRule(Guid id, Guid ruleId, CancellationToken ct)
+    {
+        var ok = await _keys.RemoveIpRuleAsync(id, ruleId, UserId, _auth.Current.IsAdmin, ct);
+        return ok ? NoContent() : NotFound();
+    }
 }

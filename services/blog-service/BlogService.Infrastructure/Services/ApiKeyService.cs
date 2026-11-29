@@ -61,8 +61,8 @@ public sealed class ApiKeyService
         var bytes = new byte[SecretBytes];
         using var rng = RandomNumberGenerator.Create();
         rng.GetBytes(bytes);
-        return Convert.ToBase64String(bytes)
-            .Replace('+', '-').Replace('/', '_').TrimEnd('=');
+        // Hex encoding — no underscores, keeps bp_{env}_{id}_{secret} parseable.
+        return Convert.ToHexString(bytes).ToLowerInvariant();
     }
 
     /// <summary>HMAC-SHA256(secret, pepper) — keyed hash, NOT Argon2id (spec M-13).</summary>
@@ -172,6 +172,157 @@ public sealed class ApiKeyService
         key.UpdatedAt = DateTime.UtcNow;
         await _db.SaveChangesAsync(ct);
         return key;
+    }
+
+    /// <summary>Check caller IP against the key's CIDR allowlist (empty = allow all).</summary>
+    public static bool IpAllowed(ApiKey key, System.Net.IPAddress? ip)
+    {
+        if (key.IpRules.Count == 0 || ip is null) return true;
+        foreach (var rule in key.IpRules)
+        {
+            if (CidrMatches(rule.Cidr, ip)) return true;
+        }
+        return false;
+    }
+
+    private static bool CidrMatches(string cidr, System.Net.IPAddress ip)
+    {
+        try
+        {
+            var parts = cidr.Split('/');
+            if (!System.Net.IPAddress.TryParse(parts[0], out var network)) return false;
+            var prefix = parts.Length > 1 ? int.Parse(parts[1]) : (network.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork ? 32 : 128);
+            var ipBytes = ip.GetAddressBytes();
+            var netBytes = network.GetAddressBytes();
+            if (ipBytes.Length != netBytes.Length) return false;
+            var fullBytes = prefix / 8;
+            var remainingBits = prefix % 8;
+            for (var i = 0; i < fullBytes; i++)
+                if (ipBytes[i] != netBytes[i]) return false;
+            if (remainingBits > 0 && fullBytes < ipBytes.Length)
+            {
+                var mask = (byte)(0xFF << (8 - remainingBits));
+                if ((ipBytes[fullBytes] & mask) != (netBytes[fullBytes] & mask)) return false;
+            }
+            return true;
+        }
+        catch { return false; }
+    }
+
+    /// <summary>Rotate a key: creates a NEW key with the same scopes/name/env.
+    /// overlapHours &gt; 0 keeps the old key active until it expires naturally is NOT supported —
+    /// instead the old key is revoked after overlapHours via ExpiresAt shortening.
+    /// Returns (newKey, fullKey) — fullKey shown once.</summary>
+    public async Task<(ApiKey Key, string FullKey)?> RotateAsync(
+        Guid keyId, Guid actorId, bool isAdmin, int overlapHours, CancellationToken ct = default)
+    {
+        var old = await _db.ApiKeys.Include(k => k.Scopes)
+            .FirstOrDefaultAsync(k => k.Id == keyId, ct);
+        if (old is null || (old.UserId != actorId && !isAdmin)) return null;
+        if (old.Status == "revoked") return null;
+
+        var scopes = old.Scopes.Select(s => s.Scope).ToList();
+        var result = await CreateAsync(old.UserId, old.Name, old.Environment, scopes,
+            old.ExpiresAt is null ? null : Math.Max(1, (int)Math.Ceiling((old.ExpiresAt.Value - DateTime.UtcNow).TotalDays)), ct);
+        if (result is null) return null;
+
+        var (newKey, fullKey) = result.Value;
+        newKey.RotatedFromId = old.Id;
+        var now = DateTime.UtcNow;
+
+        if (overlapHours <= 0)
+        {
+            // Immediate revoke of old key.
+            old.Status = "revoked";
+            old.RevokedAt = now;
+            old.RevocationReason = "rotated";
+            old.UpdatedAt = now;
+        }
+        else
+        {
+            // Overlap window: old key expires at now + overlapHours.
+            old.ExpiresAt = now.AddHours(overlapHours);
+            old.UpdatedAt = now;
+        }
+
+        _db.ApiKeyAuditLogs.Add(new ApiKeyAuditLog
+        {
+            Id = Guid.NewGuid(), ApiKeyId = newKey.Id, ActorUserId = actorId,
+            Action = "rotate", Metadata = $"{{\"oldKeyId\":\"{old.Id}\",\"overlapHours\":{overlapHours}}}",
+            CreatedAt = now,
+        });
+        await _db.SaveChangesAsync(ct);
+        return (newKey, fullKey);
+    }
+
+    /// <summary>Suspend or resume a key (owner or admin).</summary>
+    public async Task<bool> SetSuspendedAsync(Guid keyId, Guid actorId, bool isAdmin, bool suspend, string? reason, CancellationToken ct = default)
+    {
+        var key = await _db.ApiKeys.FirstOrDefaultAsync(k => k.Id == keyId, ct);
+        if (key is null || (key.UserId != actorId && !isAdmin)) return false;
+        if (key.Status == "revoked") return false;
+
+        var now = DateTime.UtcNow;
+        if (suspend && key.Status != "suspended")
+        {
+            key.Status = "suspended";
+            key.SuspendedAt = now;
+            key.SuspensionReason = reason;
+        }
+        else if (!suspend && key.Status == "suspended")
+        {
+            key.Status = "active";
+            key.SuspendedAt = null;
+            key.SuspensionReason = null;
+        }
+        else return true; // already in requested state
+
+        key.UpdatedAt = now;
+        _db.ApiKeyAuditLogs.Add(new ApiKeyAuditLog
+        {
+            Id = Guid.NewGuid(), ApiKeyId = key.Id, ActorUserId = actorId,
+            Action = suspend ? "suspend" : "resume", Metadata = reason, CreatedAt = now,
+        });
+        await _db.SaveChangesAsync(ct);
+        return true;
+    }
+
+    /// <summary>Add a CIDR allowlist rule to a key (owner or admin).</summary>
+    public async Task<bool> AddIpRuleAsync(Guid keyId, Guid actorId, bool isAdmin, string cidr, CancellationToken ct = default)
+    {
+        var key = await _db.ApiKeys.FirstOrDefaultAsync(k => k.Id == keyId, ct);
+        if (key is null || (key.UserId != actorId && !isAdmin)) return false;
+        if (string.IsNullOrWhiteSpace(cidr) || cidr.Length > 64 || !IsValidCidr(cidr)) return false;
+
+        var exists = await _db.ApiKeyIpRules.AnyAsync(r => r.ApiKeyId == keyId && r.Cidr == cidr, ct);
+        if (exists) return true;
+        _db.ApiKeyIpRules.Add(new ApiKeyIpRule
+        {
+            Id = Guid.NewGuid(), ApiKeyId = keyId, Cidr = cidr, CreatedAt = DateTime.UtcNow,
+        });
+        await _db.SaveChangesAsync(ct);
+        return true;
+    }
+
+    private static bool IsValidCidr(string cidr)
+    {
+        var parts = cidr.Split('/');
+        if (parts.Length > 2) return false;
+        if (!System.Net.IPAddress.TryParse(parts[0], out var ip)) return false;
+        if (parts.Length == 2 && (!int.TryParse(parts[1], out var p) || p < 0 || p > (ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork ? 32 : 128))) return false;
+        return true;
+    }
+
+    /// <summary>Remove an IP rule (owner or admin).</summary>
+    public async Task<bool> RemoveIpRuleAsync(Guid keyId, Guid ruleId, Guid actorId, bool isAdmin, CancellationToken ct = default)
+    {
+        var key = await _db.ApiKeys.FirstOrDefaultAsync(k => k.Id == keyId, ct);
+        if (key is null || (key.UserId != actorId && !isAdmin)) return false;
+        var rule = await _db.ApiKeyIpRules.FirstOrDefaultAsync(r => r.Id == ruleId && r.ApiKeyId == keyId, ct);
+        if (rule is null) return false;
+        _db.ApiKeyIpRules.Remove(rule);
+        await _db.SaveChangesAsync(ct);
+        return true;
     }
 
     /// <summary>List caller's keys (never includes hash or secret).</summary>

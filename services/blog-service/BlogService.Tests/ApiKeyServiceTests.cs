@@ -128,6 +128,71 @@ public sealed class ApiKeyServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task Rotate_Immediate_OldKeyRevokedNewKeyWorks()
+    {
+        var (oldKey, oldFull) = (await _service.CreateAsync(_userId, "k", "live",
+            new[] { "posts:read", "posts:create" }, null))!.Value;
+
+        var (newKey, newFull) = (await _service.RotateAsync(oldKey.Id, _userId, false, 0))!.Value;
+
+        newKey.RotatedFromId.Should().Be(oldKey.Id);
+        newKey.Scopes.Select(s => s.Scope).Should().BeEquivalentTo("posts:read", "posts:create");
+        (await _service.AuthenticateAsync(oldFull)).Should().BeNull();   // revoked
+        (await _service.AuthenticateAsync(newFull)).Should().NotBeNull(); // works
+    }
+
+    [Fact]
+    public async Task Rotate_WithOverlap_OldKeyExpiresSoon()
+    {
+        var (oldKey, oldFull) = (await _service.CreateAsync(_userId, "k", "live",
+            new[] { "posts:read" }, null))!.Value;
+
+        await _service.RotateAsync(oldKey.Id, _userId, false, 24);
+
+        var old = await _db.ApiKeys.FirstAsync(k => k.Id == oldKey.Id);
+        old.Status.Should().Be("active");
+        old.ExpiresAt.Should().BeCloseTo(DateTime.UtcNow.AddHours(24), TimeSpan.FromMinutes(1));
+        (await _service.AuthenticateAsync(oldFull)).Should().NotBeNull(); // still valid during overlap
+    }
+
+    [Fact]
+    public async Task Suspend_ThenResume_KeyRejectedWhileSuspended()
+    {
+        var (key, full) = (await _service.CreateAsync(_userId, "k", "live",
+            new[] { "posts:read" }, null))!.Value;
+
+        (await _service.SetSuspendedAsync(key.Id, _userId, false, true, "abuse")).Should().BeTrue();
+        (await _service.AuthenticateAsync(full)).Should().BeNull();
+
+        (await _service.SetSuspendedAsync(key.Id, _userId, false, false, null)).Should().BeTrue();
+        (await _service.AuthenticateAsync(full)).Should().NotBeNull();
+    }
+
+    [Fact]
+    public void IpRules_CidrMatching_Works()
+    {
+        var key = new ApiKey { IpRules = new List<ApiKeyIpRule>() };
+        ApiKeyService.IpAllowed(key, System.Net.IPAddress.Parse("1.2.3.4")).Should().BeTrue(); // no rules = allow all
+
+        key.IpRules.Add(new ApiKeyIpRule { Cidr = "10.0.0.0/8" });
+        ApiKeyService.IpAllowed(key, System.Net.IPAddress.Parse("10.1.2.3")).Should().BeTrue();
+        ApiKeyService.IpAllowed(key, System.Net.IPAddress.Parse("192.168.1.1")).Should().BeFalse();
+
+        key.IpRules.Add(new ApiKeyIpRule { Cidr = "192.168.1.0/24" });
+        ApiKeyService.IpAllowed(key, System.Net.IPAddress.Parse("192.168.1.1")).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task AddIpRule_ValidatesCidr()
+    {
+        var (key, _) = (await _service.CreateAsync(_userId, "k", "live",
+            new[] { "posts:read" }, null))!.Value;
+        (await _service.AddIpRuleAsync(key.Id, _userId, false, "10.0.0.0/8")).Should().BeTrue();
+        (await _service.AddIpRuleAsync(key.Id, _userId, false, "not-a-cidr")).Should().BeFalse();
+        (await _service.AddIpRuleAsync(key.Id, _userId, false, "10.0.0.0/33")).Should().BeFalse();
+    }
+
+    [Fact]
     public void HasScope_ReflectsGrants()
     {
         var key = new ApiKey

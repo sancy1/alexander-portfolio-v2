@@ -260,6 +260,7 @@ builder.Services.AddScoped<BlogService.Infrastructure.Services.EngagementService
 builder.Services.AddScoped<BlogService.Infrastructure.Services.CommentService>();
 builder.Services.AddScoped<BlogService.Infrastructure.Services.CollectionService>();
 builder.Services.AddScoped<BlogService.Infrastructure.Services.ApiKeyService>();
+builder.Services.AddScoped<BlogService.Infrastructure.Services.IdempotencyService>();
 builder.Services.AddScoped<BlogService.API.Security.IApiKeyContext,
                            BlogService.API.Security.ApiKeyContextAccessor>();
 builder.Services.AddSingleton<BlogService.Application.Interfaces.IContentSanitizer,

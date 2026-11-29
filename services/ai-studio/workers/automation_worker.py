@@ -6,6 +6,7 @@ import asyncio
 
 from app.application.automation_service import AutomationService
 from app.application.plan_service import PlanService
+from app.application.voice_service import VoiceService
 from app.core.logging import get_logger
 from app.infrastructure.database import _session_factory
 
@@ -26,8 +27,14 @@ async def run(stop: asyncio.Event) -> None:
                 plans = PlanService(session)
                 started = await plans.run_due()
                 synced = await plans.reconcile_runs()
-                if started or synced:
-                    logger.info("automation plans tick", started=started, synced=synced)
+                purged = await VoiceService(session).cleanup_expired()
+                if started or synced or purged:
+                    logger.info(
+                        "automation plans tick",
+                        started=started,
+                        synced=synced,
+                        voice_purged=purged,
+                    )
         except asyncio.CancelledError:
             raise
         except Exception:

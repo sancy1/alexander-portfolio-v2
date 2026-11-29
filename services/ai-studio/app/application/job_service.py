@@ -370,6 +370,20 @@ class JobService:
             except Exception as exc:  # noqa: BLE001 — research is best-effort
                 logger.warning("research step failed", job_id=str(job_id), error=str(exc))
 
+            # S35: user generation rules (prompt prefix/suffix).
+            try:
+                from app.application.user_settings_service import UserSettingsService
+
+                rules = await UserSettingsService(self._session).enabled_rules(user_id)
+                for rule in rules:
+                    cfg = rule.get("config") or {}
+                    if rule["rule_type"] == "prompt_prefix" and cfg.get("text"):
+                        effective_prompt = f"{cfg['text']}\n\n{effective_prompt}"
+                    elif rule["rule_type"] == "prompt_suffix" and cfg.get("text"):
+                        effective_prompt = f"{effective_prompt}\n\n{cfg['text']}"
+            except Exception as exc:  # noqa: BLE001 — rules are best-effort
+                logger.warning("generation rules failed", job_id=str(job_id), error=str(exc))
+
             completion, entry = await router.generate(
                 effective_prompt,
                 role=job["role"],
@@ -411,6 +425,15 @@ class JobService:
             metrics.incr("jobs_succeeded")
             metrics.incr("tokens_prompt", completion.prompt_tokens)
             metrics.incr("tokens_completion", completion.completion_tokens)
+            # S35: content scoring (best-effort).
+            try:
+                from app.application.scoring_service import ScoringService
+
+                await ScoringService(self._session).score_job(
+                    job_id, user_id, job.get("title") or job["prompt"][:80], completion.text
+                )
+            except Exception as exc:  # noqa: BLE001 — scoring is best-effort
+                logger.warning("content scoring failed", job_id=str(job_id), error=str(exc))
             await self._emit_completed(
                 job_id, user_id, entry.provider_name, entry.model_name, completion
             )

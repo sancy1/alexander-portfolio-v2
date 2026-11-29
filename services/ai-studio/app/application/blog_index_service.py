@@ -113,6 +113,17 @@ class BlogIndexService:
             body_text=body,
             source_updated_at=_parse_dt(content.get("updated_at")),
         )
+        # S35: published post = user's final version → style learning sample.
+        author_id = event_payload.get("authorId") or event_payload.get("author_id")
+        if author_id:
+            try:
+                from app.application.scoring_service import StyleProfileService
+
+                await StyleProfileService(self._session).update_from_published(
+                    uuid.UUID(str(author_id)), body
+                )
+            except Exception as exc:  # noqa: BLE001 — style learning is best-effort
+                logger.warning("style profile update failed", error=str(exc))
 
     async def reconcile(self, page_size: int = 500, max_pages: int = 20) -> dict:
         """Full re-index diff: published posts vs indexed rows.

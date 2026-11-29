@@ -115,8 +115,9 @@ class ModelRouter:
         """User-supplied model groups merged into the rotation queue."""
         if not self._user_id or not self._custom_service:
             return []
-        from app.domain.models import UserAIModel, UserAIProvider
         from sqlalchemy import select as sa_select
+
+        from app.domain.models import UserAIModel, UserAIProvider
 
         result = await self._session.execute(
             sa_select(UserAIModel, UserAIProvider)
@@ -176,8 +177,31 @@ class ModelRouter:
     async def _candidates(self, role: str = "primary") -> list[ModelEntry]:
         platform = await self._platform_candidates(role)
         user = await self._user_candidates(role)
+        # S35 BYOK rule: when the user has their own models, platform-funded
+        # models are only eligible if they explicitly opted in.
+        if user and self._user_id and not await self._platform_fallback_allowed():
+            platform = []
         # Merge platform + user groups; lower priority number = tried first
         return sorted(platform + user, key=lambda e: e.priority)
+
+    async def _platform_fallback_allowed(self) -> bool:
+        """user_ai_settings.allow_platform_fallback — default false (BYOK safe)."""
+        if not self._user_id:
+            return True  # no user context (internal calls) — platform allowed
+        try:
+            row = (
+                await self._session.execute(
+                    text(
+                        "SELECT allow_platform_fallback FROM ai_studio.user_ai_settings WHERE user_id = :u"
+                    ),
+                    {"u": self._user_id},
+                )
+            ).first()
+            if row is None:
+                return False  # BYOK user without explicit opt-in → no platform fallback
+            return bool(row[0])
+        except Exception:  # noqa: BLE001 — settings table may not exist pre-migration
+            return True
 
     async def _platform_enabled(self) -> bool:
         """Admin kill-switch: platform_models_enabled=false forces BYOK-only."""
@@ -288,7 +312,7 @@ class ModelRouter:
                 logger.warning("provider circuit open", provider=entry.provider_name)
                 self._cool_down(entry)
                 continue
-            except Exception as exc:  # noqa: BLE001 — classify then rotate or fail
+            except Exception as exc:
                 latency_ms = int((time.monotonic() - start) * 1000)
                 await self._record_health(entry, "failure", latency_ms, str(exc)[:500])
                 if is_retryable_provider_error(exc):

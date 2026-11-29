@@ -22,6 +22,7 @@ from app.api.v1.routes import (
     prompts,
     usage,
 )
+from app.api.v1.routes import settings as user_settings_routes
 from app.api.v1.routes.admin import _require_admin as _admin_user
 from app.core.config import get_settings
 from app.core.logging import configure_logging, get_logger
@@ -98,6 +99,7 @@ app.include_router(automations.router)
 app.include_router(admin.router)
 app.include_router(assist.router)
 app.include_router(prompts.router)
+app.include_router(user_settings_routes.router)
 
 
 @app.get("/api/v1/ai/metrics")

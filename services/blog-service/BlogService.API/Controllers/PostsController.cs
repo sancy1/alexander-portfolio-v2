@@ -101,9 +101,11 @@ public sealed class PostsController : ControllerBase
         [FromQuery] int pageSize = 20,
         [FromQuery] Guid? categoryId = null,
         [FromQuery] Guid? tagId = null,
+        [FromQuery] string? q = null,
+        [FromQuery] string sort = "newest",
         CancellationToken ct = default)
     {
-        var (items, total) = await _posts.ListPublishedAsync(page, pageSize, categoryId, tagId, ct);
+        var (items, total) = await _posts.ListPublishedAsync(page, pageSize, categoryId, tagId, q, sort, ct);
 
         // Author display fields for list cards — one batched lookup.
         var authorIds = items.Select(p => p.AuthorId).Distinct().ToList();
@@ -146,6 +148,54 @@ public sealed class PostsController : ControllerBase
             post.PublishedAt,
             new PublicAuthor(author?.Id ?? post.AuthorId, author?.Username, author?.DisplayName, author?.AvatarUrl, author?.Bio),
             toc));
+    }
+
+    /// <summary>Related published posts for an article (S21). Anonymous.</summary>
+    [HttpGet("{id:guid}/related")]
+    [AllowAnonymous]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    public async Task<IActionResult> GetRelated(Guid id, [FromQuery] int limit = 5, CancellationToken ct = default)
+    {
+        var related = await _posts.GetRelatedAsync(id, limit, ct);
+        var authorIds = related.Select(p => p.AuthorId).Distinct().ToList();
+        var members = await _db.BlogMembers.AsNoTracking()
+            .Where(m => authorIds.Contains(m.Id))
+            .ToDictionaryAsync(m => m.Id, ct);
+        var items = related.Select(p =>
+        {
+            members.TryGetValue(p.AuthorId, out var author);
+            return new PublicPostListItem(
+                p.Id, p.Title, p.Slug, p.Excerpt,
+                p.Category?.Name, p.CategoryId,
+                p.WordCount, p.ReadMinutes, p.PublishedAt,
+                author?.Username, author?.DisplayName, author?.AvatarUrl);
+        });
+        return Ok(new { items });
+    }
+
+    /// <summary>Public author profile + published posts (S21). Anonymous.</summary>
+    [HttpGet("authors/{username}")]
+    [AllowAnonymous]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> GetAuthor(
+        string username, [FromQuery] int page = 1, [FromQuery] int pageSize = 20,
+        CancellationToken ct = default)
+    {
+        var (member, items, total) = await _posts.ListByAuthorUsernameAsync(username, page, pageSize, ct);
+        if (member is null) return NotFound();
+
+        var result = items.Select(p => new PublicPostListItem(
+            p.Id, p.Title, p.Slug, p.Excerpt,
+            p.Category?.Name, p.CategoryId,
+            p.WordCount, p.ReadMinutes, p.PublishedAt,
+            member.Username, member.DisplayName, member.AvatarUrl));
+
+        return Ok(new
+        {
+            author = new PublicAuthor(member.Id, member.Username, member.DisplayName, member.AvatarUrl, member.Bio),
+            items = result, page, pageSize, total
+        });
     }
 
     /// <summary>List the caller's own posts (all statuses, non-deleted).</summary>

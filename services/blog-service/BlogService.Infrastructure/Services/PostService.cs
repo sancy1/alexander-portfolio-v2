@@ -263,9 +263,10 @@ public sealed class PostService
 
     // ---- public reads (S09) ----
 
-    /// <summary>Paginated public list — published posts only, newest first.</summary>
+    /// <summary>Paginated public list — published posts only. S20: q search + sort.</summary>
     public async Task<(IReadOnlyList<Post> Items, int Total)> ListPublishedAsync(
-        int page, int pageSize, Guid? categoryId, Guid? tagId, CancellationToken ct = default)
+        int page, int pageSize, Guid? categoryId, Guid? tagId,
+        string? q = null, string sort = "newest", CancellationToken ct = default)
     {
         page = Math.Max(1, page);
         pageSize = Math.Clamp(pageSize, 1, 50);
@@ -282,10 +283,24 @@ public sealed class PostService
         {
             query = query.Where(p => p.PostTags.Any(pt => pt.TagId == tagId));
         }
+        if (!string.IsNullOrWhiteSpace(q))
+        {
+            var term = $"%{q.Trim()}%";
+            query = query.Where(p =>
+                EF.Functions.ILike(p.Title, term)
+                || (p.Excerpt != null && EF.Functions.ILike(p.Excerpt, term))
+                || (p.BodyText != null && EF.Functions.ILike(p.BodyText, term)));
+        }
 
         var total = await query.CountAsync(ct);
-        var items = await query
-            .OrderByDescending(p => p.PublishedAt)
+        var ordered = sort switch
+        {
+            "popular" => query.OrderByDescending(p => p.ViewCount),
+            "trending" => query.OrderByDescending(p => p.ViewCount + p.LikeCount * 2 + p.CommentCount * 3),
+            "oldest" => query.OrderBy(p => p.PublishedAt),
+            _ => query.OrderByDescending(p => p.PublishedAt),
+        };
+        var items = await ordered
             .Skip((page - 1) * pageSize)
             .Take(pageSize)
             .ToListAsync(ct);
@@ -306,6 +321,53 @@ public sealed class PostService
             .FirstOrDefaultAsync(m => m.Id == post.AuthorId, ct);
 
         return (post, author, ExtractToc(post.BodyHtml));
+    }
+
+    /// <summary>Related published posts: same category or shared tags, excluding self (S21).</summary>
+    public async Task<IReadOnlyList<Post>> GetRelatedAsync(Guid postId, int limit, CancellationToken ct = default)
+    {
+        limit = Math.Clamp(limit, 1, 10);
+        var post = await _db.Posts.AsNoTracking()
+            .FirstOrDefaultAsync(p => p.Id == postId && !p.IsDeleted, ct);
+        if (post is null) return Array.Empty<Post>();
+
+        var tagIds = await _db.PostTags.AsNoTracking()
+            .Where(pt => pt.PostId == postId)
+            .Select(pt => pt.TagId)
+            .ToListAsync(ct);
+
+        var query = _db.Posts.AsNoTracking()
+            .Include(p => p.Category)
+            .Where(p => p.Status == PostStatus.Published && !p.IsDeleted && p.Id != postId)
+            .Where(p => (post.CategoryId != null && p.CategoryId == post.CategoryId)
+                     || (tagIds.Count > 0 && p.PostTags.Any(pt => tagIds.Contains(pt.TagId))));
+
+        return await query
+            .OrderByDescending(p => p.PublishedAt)
+            .Take(limit)
+            .ToListAsync(ct);
+    }
+
+    /// <summary>Published posts by author username (S21 author page).</summary>
+    public async Task<(BlogMember? Author, IReadOnlyList<Post> Items, int Total)> ListByAuthorUsernameAsync(
+        string username, int page, int pageSize, CancellationToken ct = default)
+    {
+        var member = await _db.BlogMembers.AsNoTracking()
+            .FirstOrDefaultAsync(m => m.Username == username, ct);
+        if (member is null) return (null, Array.Empty<Post>(), 0);
+
+        page = Math.Max(1, page);
+        pageSize = Math.Clamp(pageSize, 1, 50);
+        var query = _db.Posts.AsNoTracking()
+            .Include(p => p.Category)
+            .Where(p => p.AuthorId == member.Id && p.Status == PostStatus.Published && !p.IsDeleted);
+        var total = await query.CountAsync(ct);
+        var items = await query
+            .OrderByDescending(p => p.PublishedAt)
+            .Skip((page - 1) * pageSize)
+            .Take(pageSize)
+            .ToListAsync(ct);
+        return (member, items, total);
     }
 
     /// <summary>Extract h2/h3 headings for the table of contents.</summary>

@@ -243,7 +243,19 @@ builder.Services.AddPortfolioResilience(b =>
     });
 });
 builder.Services.AddEndpointsApiExplorer();
-builder.Services.AddSwaggerGen();
+builder.Services.AddSwaggerGen(c =>
+{
+    // S31: document the X-API-Key scheme used by /api/v1/external/*.
+    c.AddSecurityDefinition("ApiKey", new Microsoft.OpenApi.Models.OpenApiSecurityScheme
+    {
+        Name = "X-API-Key",
+        Type = Microsoft.OpenApi.Models.SecuritySchemeType.ApiKey,
+        In = Microsoft.OpenApi.Models.ParameterLocation.Header,
+        Description = "Blog external API key (bp_live_... / bp_test_...)",
+    });
+    // Apply the ApiKey requirement only to /api/v1/external/* operations.
+    c.DocumentFilter<BlogService.API.Swagger.ExternalApiKeyDocumentFilter>();
+});
 
 // S04: global request body cap (10 MB) — media uploads get their own limits later.
 builder.WebHost.ConfigureKestrel(o => o.Limits.MaxRequestBodySize = 10L * 1024 * 1024);

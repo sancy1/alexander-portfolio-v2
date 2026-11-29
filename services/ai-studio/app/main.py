@@ -9,7 +9,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api.v1.routes import byok, custom_models, health, outbox
+from app.api.v1.routes import byok, custom_models, health, outbox, usage
 from app.core.config import get_settings
 from app.core.logging import configure_logging, get_logger
 from app.core.middleware import CorrelationMiddleware
@@ -74,6 +74,7 @@ app.include_router(health.router)
 app.include_router(outbox.router)
 app.include_router(byok.router)
 app.include_router(custom_models.router)
+app.include_router(usage.router)
 
 
 @app.get("/openapi/v1.json", include_in_schema=False)

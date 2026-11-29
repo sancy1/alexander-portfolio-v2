@@ -386,7 +386,8 @@ class JobService:
             await self._emit_completed(
                 job_id, user_id, entry.provider_name, entry.model_name, completion
             )
-            await self._hand_off_to_blog(job, user_id, completion.text)
+            seo = await self._seo_pass(job, user_id, completion.text)
+            await self._hand_off_to_blog(job, user_id, completion.text, seo)
         except AllModelsRateLimitedError as exc:
             await self._fail_or_retry(job, "RATE_LIMITED", str(exc)[:500])
             await self.emit_event(
@@ -421,7 +422,52 @@ class JobService:
                 return line.lstrip("#").strip()[:300]
         return prompt[:300] or "Untitled"
 
-    async def _hand_off_to_blog(self, job: dict, user_id: uuid.UUID, text_body: str) -> None:
+    async def _seo_pass(self, job: dict, user_id: uuid.UUID, text_body: str) -> dict | None:
+        """Generate SEO metadata (meta title/description, slug, tags); non-fatal."""
+        try:
+            from app.application.prompt_service import PromptService
+            from app.application.custom_provider_service import CustomProviderService
+            from app.application.model_router import ModelRouter
+            from app.core.config import get_settings
+
+            title = self._derive_title(job["prompt"], text_body)
+            rendered = await PromptService(self._session).render(
+                "seo",
+                {
+                    "title": title,
+                    "excerpt": " ".join(text_body.split())[:500],
+                },
+            )
+            settings = get_settings()
+            api_keys = {
+                k: v
+                for k, v in {
+                    "openai": settings.openai_api_key,
+                    "anthropic": settings.anthropic_api_key,
+                    "groq": settings.groq_api_key,
+                }.items()
+                if v
+            }
+            router = ModelRouter(
+                self._session,
+                api_keys=api_keys,
+                user_id=user_id,
+                custom_service=CustomProviderService(self._session),
+                include_admin_models=(job.get("user_type") == "admin"),
+            )
+            completion, _ = await router.generate(rendered, role=job["role"], max_tokens=512)
+            seo = {"text": completion.text, "title": title}
+            await self.save_artifact(job["id"], "seo", seo)
+            await self.emit_event(job["id"], "seo_generated", {})
+            await self._session.commit()
+            return seo
+        except Exception as exc:  # SEO is best-effort
+            logger.warning("seo pass failed", job_id=str(job["id"]), error=str(exc))
+            return None
+
+    async def _hand_off_to_blog(
+        self, job: dict, user_id: uuid.UUID, text_body: str, seo: dict | None = None
+    ) -> None:
         """Create a Blog draft via internal API; idempotent on job_id."""
         from app.infrastructure.blog_client import get_blog_client
 
@@ -435,6 +481,12 @@ class JobService:
             ).first()
             title = self._derive_title(job["prompt"], text_body, row[0] if row else None)
             excerpt = " ".join(text_body.split())[:300]
+            if seo and seo.get("text"):
+                # prefer SEO meta description line if present
+                for line in seo["text"].splitlines():
+                    if "description" in line.lower() and ":" in line:
+                        excerpt = line.split(":", 1)[1].strip()[:300]
+                        break
             payload = {
                 "job_id": str(job_id),
                 "user_id": str(user_id),

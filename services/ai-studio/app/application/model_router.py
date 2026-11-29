@@ -72,11 +72,13 @@ class ModelRouter:
         cooldown_seconds: float | None = None,
         user_id: Any = None,  # uuid.UUID | None — enables user model groups
         custom_service: Any = None,  # CustomProviderService | None
+        include_admin_models: bool = False,  # admin JWT -> sees visibility='admin' models
     ) -> None:
         self._session = session
         self._api_keys = api_keys or {}
         self._user_id = user_id
         self._custom_service = custom_service
+        self._include_admin_models = include_admin_models
         self._cooldown_secs = (
             cooldown_seconds
             if cooldown_seconds is not None
@@ -213,10 +215,11 @@ class ModelRouter:
                     FROM ai_studio.ai_models m
                     JOIN ai_studio.ai_providers p ON p.id = m.provider_id
                     WHERE m.enabled AND p.enabled AND m.role = :role
+                      AND (m.visibility = 'platform' OR :include_admin)
                     ORDER BY m.priority
                     """
                     ),
-                    {"role": role},
+                    {"role": role, "include_admin": self._include_admin_models},
                 )
             )
             .mappings()

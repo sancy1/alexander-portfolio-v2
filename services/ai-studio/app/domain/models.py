@@ -67,6 +67,7 @@ class AIModel(Base):
     )
     model_name: Mapped[str] = mapped_column(String(200), nullable=False)
     role: Mapped[str] = mapped_column(String(20), default="primary")
+    visibility: Mapped[str] = mapped_column(String(20), default="platform")
     context_window: Mapped[int] = mapped_column(Integer, default=8192)
     max_output_tokens: Mapped[int] = mapped_column(Integer, default=4096)
     capabilities: Mapped[dict] = mapped_column(JSONB, default=dict)

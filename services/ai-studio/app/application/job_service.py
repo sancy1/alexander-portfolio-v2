@@ -78,6 +78,7 @@ class JobService:
         max_tokens: int | None = None,
         temperature: float = 0.7,
         correlation_id: uuid.UUID | None = None,
+        user_type: str = "user",
     ) -> JobView:
         """Reserve allowance slot + insert queued job atomically."""
         usage = UsageService(self._session)
@@ -90,8 +91,8 @@ class JobService:
                     text(
                         f"""
                     INSERT INTO ai_studio.generation_jobs
-                        (user_id, prompt, role, max_tokens, temperature, correlation_id)
-                    VALUES (:uid, :prompt, :role, :max_tokens, :temp, :corr)
+                        (user_id, prompt, role, max_tokens, temperature, correlation_id, user_type)
+                    VALUES (:uid, :prompt, :role, :max_tokens, :temp, :corr, :utype)
                     RETURNING {_JOB_COLS}
                     """
                     ),
@@ -102,6 +103,7 @@ class JobService:
                         "max_tokens": max_tokens,
                         "temp": temperature,
                         "corr": correlation_id,
+                        "utype": user_type,
                     },
                 )
             )
@@ -185,7 +187,7 @@ class JobService:
                         LIMIT 1
                         FOR UPDATE SKIP LOCKED
                     )
-                    RETURNING id, user_id, prompt, role, max_tokens, temperature,
+                    RETURNING id, user_id, user_type, prompt, role, max_tokens, temperature,
                               attempts, max_attempts, correlation_id
                     """
                     )
@@ -202,10 +204,24 @@ class JobService:
         job_id = job["id"]
         user_id = job["user_id"]
         try:
+            from app.core.config import get_settings
+
+            settings = get_settings()
+            api_keys = {
+                k: v
+                for k, v in {
+                    "openai": settings.openai_api_key,
+                    "anthropic": settings.anthropic_api_key,
+                    "groq": settings.groq_api_key,
+                }.items()
+                if v
+            }
             router = ModelRouter(
                 self._session,
+                api_keys=api_keys,
                 user_id=user_id,
                 custom_service=CustomProviderService(self._session),
+                include_admin_models=(job.get("user_type") == "admin"),
             )
             completion, entry = await router.generate(
                 job["prompt"],

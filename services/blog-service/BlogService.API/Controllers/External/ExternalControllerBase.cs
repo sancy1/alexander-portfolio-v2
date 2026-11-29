@@ -37,9 +37,9 @@ public abstract class ExternalControllerBase : ControllerBase
         => HasScope(scope) ? null : StatusCode(StatusCodes.Status403Forbidden, new { error = $"Missing scope: {scope}" });
 
     /// <summary>
-    /// Execute a write with Idempotency-Key support. When the header is present,
-    /// a replay returns the stored response; otherwise the action runs and its
-    /// result is stored for 24h.
+    /// Execute a write with Idempotency-Key support. The header is REQUIRED —
+    /// missing key → 400. A replay returns the stored response; otherwise the
+    /// action runs and its result is stored for 24h.
     /// </summary>
     protected async Task<IActionResult> IdempotentAsync(
         Func<Task<(int Status, object Body)>> action, CancellationToken ct)
@@ -47,22 +47,25 @@ public abstract class ExternalControllerBase : ControllerBase
         var key = Request.Headers[IdempotencyService.HeaderName].ToString();
         var route = $"{Request.Method} {Request.Path}";
 
-        if (!string.IsNullOrWhiteSpace(key))
+        // Spec §6.4: Idempotency-Key is REQUIRED on all writes.
+        if (string.IsNullOrWhiteSpace(key))
         {
-            var replay = await _idempotency.TryReplayAsync(UserId, key, route, ct);
-            if (replay is not null)
+            return BadRequest(new { error = "idempotency_key_required" });
+        }
+
+        var replay = await _idempotency.TryReplayAsync(UserId, key, route, ct);
+        if (replay is not null)
+        {
+            return new ContentResult
             {
-                return new ContentResult
-                {
-                    Content = replay.Value.Body,
-                    ContentType = "application/json",
-                    StatusCode = replay.Value.Status,
-                };
-            }
+                Content = replay.Value.Body,
+                ContentType = "application/json",
+                StatusCode = replay.Value.Status,
+            };
         }
 
         var (status, body) = await action();
-        if (!string.IsNullOrWhiteSpace(key) && status < 500)
+        if (status < 500)
         {
             await _idempotency.StoreAsync(UserId, key, route, status, body, ct);
         }

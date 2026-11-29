@@ -24,10 +24,11 @@ X-API-Key: bp_live_<publicKeyId>_<secret>
 
 | Status | Meaning |
 |--------|---------|
+| 400 | Validation error, or missing `Idempotency-Key` on a write |
 | 401 | Missing, malformed, expired, revoked, suspended, or IP-blocked key |
 | 403 | Valid key but missing required scope |
 | 404 | Resource not found or not owned by the key's user |
-| 409 | Conflict (e.g. duplicate slug) |
+| 409 | Conflict (e.g. duplicate slug, idempotency route mismatch) |
 | 429 | Rate limit exceeded — see §4 |
 
 All errors return `{ "error": "<code>", ... }`.
@@ -38,18 +39,20 @@ All errors return `{ "error": "<code>", ... }`.
 
 | Scope | Grants |
 |-------|--------|
-| `posts:read` | List/get own posts, public feed reads |
-| `posts:write` | Create/update/delete own posts, publish, schedule |
+| `posts:read` | List/get own posts; categories & tags |
+| `posts:create` | Create draft posts |
+| `posts:update` | Update own posts |
+| `posts:delete` | Delete own posts |
+| `posts:publish` | Publish own posts |
+| `posts:schedule` | Schedule own posts |
 | `comments:read` | List comments on own posts |
-| `comments:write` | Reply to / moderate comments |
+| `comments:create` | Comment on own posts |
+| `comments:moderate` | Moderate/delete comments on own posts |
 | `media:read` | List own media assets |
 | `media:upload` | Upload media |
 | `media:delete` | Delete own media |
-| `taxonomy:read` | List categories/tags |
-| `taxonomy:write` | Create categories/tags |
-| `analytics:read` | Own analytics |
+| `analytics:read` | Own aggregate analytics |
 | `profile:read` | Own public profile |
-| `profile:write` | Update own profile |
 
 Unknown scopes are silently dropped at creation. There is no wildcard or admin scope.
 
@@ -61,54 +64,47 @@ Unknown scopes are silently dropped at creation. There is no wildcard or admin s
 
 | Method | Path | Scope | Notes |
 |--------|------|-------|-------|
-| GET | `/posts` | `posts:read` | Cursor pagination (`cursor`, `limit` ≤ 100) |
-| POST | `/posts` | `posts:write` | **Idempotency-Key required** |
+| GET | `/posts` | `posts:read` | Cursor pagination (`cursor`, `limit`) |
 | GET | `/posts/{id}` | `posts:read` | Own posts only |
-| PUT | `/posts/{id}` | `posts:write` | **Idempotency-Key required** |
-| DELETE | `/posts/{id}` | `posts:write` | Soft delete |
-| POST | `/posts/{id}/publish` | `posts:write` | **Idempotency-Key required** |
-| POST | `/posts/{id}/schedule` | `posts:write` | Body: `{ "publishAt": "<iso8601>" }`, **Idempotency-Key required** |
+| POST | `/posts` | `posts:create` | **Idempotency-Key required** |
+| PUT | `/posts/{id}` | `posts:update` | **Idempotency-Key required** |
+| DELETE | `/posts/{id}` | `posts:delete` | Soft delete, **Idempotency-Key required** |
+| POST | `/posts/{id}/publish` | `posts:publish` | **Idempotency-Key required** |
+| POST | `/posts/{id}/schedule` | `posts:schedule` | Body: `{ "scheduledAt": "<iso8601>" }`, **Idempotency-Key required** |
 
-### Comments — `/comments`
+### Comments — nested under posts
 
 | Method | Path | Scope | Notes |
 |--------|------|-------|-------|
-| GET | `/comments?postId=` | `comments:read` | |
-| POST | `/comments` | `comments:write` | **Idempotency-Key required** |
-| POST | `/comments/{id}/moderate` | `comments:write` | Body: `{ "status": "approved"\|"spam"\|"deleted" }` |
-| DELETE | `/comments/{id}` | `comments:write` | |
+| GET | `/posts/{postId}/comments` | `comments:read` | Own posts only |
+| POST | `/posts/{postId}/comments` | `comments:create` | **Idempotency-Key required** |
+| POST | `/comments/{commentId}/moderate` | `comments:moderate` | **Idempotency-Key required** |
+| DELETE | `/comments/{commentId}` | `comments:moderate` | **Idempotency-Key required** |
 
 ### Media — `/media`
 
 | Method | Path | Scope | Notes |
 |--------|------|-------|-------|
-| GET | `/media` | `media:read` | Cursor pagination |
+| GET | `/media` | `media:read` | Own assets, `limit` ≤ 100 |
 | POST | `/media` | `media:upload` | `multipart/form-data`, field `file`; **Idempotency-Key required** |
-| DELETE | `/media/{id}` | `media:delete` | Removes from ImageKit + DB |
+| DELETE | `/media/{id}` | `media:delete` | Soft delete + ImageKit removal, **Idempotency-Key required** |
 
-Limits: JPEG/PNG/GIF/WebP only, max **10 MB**. Files are stored in ImageKit folder `blog`.
-Filename is sanitized server-side; `altText` optional.
+Limits: JPEG/PNG/GIF/WebP only, max **10 MB**. Files stored in ImageKit folder `blog`.
+Filename sanitized server-side; optional `altText` form field.
 
-### Taxonomy — `/categories`, `/tags`
-
-| Method | Path | Scope |
-|--------|------|-------|
-| GET | `/categories`, `/tags` | `taxonomy:read` |
-| POST | `/categories`, `/tags` | `taxonomy:write` |
-
-### Analytics — `/analytics`
+### Taxonomy — read-only
 
 | Method | Path | Scope |
 |--------|------|-------|
-| GET | `/analytics/summary` | `analytics:read` |
-| GET | `/analytics/posts` | `analytics:read` |
+| GET | `/categories` | `posts:read` |
+| GET | `/tags?q=` | `posts:read` |
 
-### Profile — `/profile`
+### Profile & analytics — read-only
 
 | Method | Path | Scope |
 |--------|------|-------|
 | GET | `/profile` | `profile:read` |
-| PUT | `/profile` | `profile:write` |
+| GET | `/analytics` | `analytics:read` — aggregate counts/views/likes/comments for own posts |
 
 ---
 
@@ -147,15 +143,16 @@ Headers: `Retry-After`, `X-RateLimit-Limit`, `X-RateLimit-Remaining`.
 
 ## 5. Idempotency
 
-All write endpoints (POST/PUT/DELETE that mutate) require an `Idempotency-Key` header:
+**All write endpoints require** an `Idempotency-Key` header:
 
 ```
 Idempotency-Key: <unique-string, e.g. UUID>
 ```
 
+- Missing key on a write → `400 idempotency_key_required`.
 - Same key + same route within **24 h** → stored response replayed (no duplicate effect).
 - Same key + different route → `409 idempotency_conflict`.
-- Missing key on a write → `400 idempotency_key_required`.
+- Only successful (<500) responses are stored.
 
 Safe to retry on network failure — use a new key only for a genuinely new operation.
 

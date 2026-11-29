@@ -119,7 +119,11 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
             IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(jwtKey)),
             ClockSkew = TimeSpan.Zero
         };
-    });
+    })
+    // S28: X-API-Key scheme for /api/v1/external/* — separate from JWT.
+    .AddScheme<Microsoft.AspNetCore.Authentication.AuthenticationSchemeOptions,
+               BlogService.API.Security.ApiKeyAuthHandler>(
+        BlogService.API.Security.ApiKeyAuthHandler.SchemeName, _ => { });
 
 builder.Services.AddAuthorization(options =>
 {
@@ -132,6 +136,10 @@ builder.Services.AddAuthorization(options =>
         policy.AddRequirements(new BlogService.API.Security.AdminOnlyRequirement()));
     options.AddPolicy("UserOrAdmin", policy =>
         policy.AddRequirements(new BlogService.API.Security.UserOrAdminRequirement()));
+    // S28: external API — requires a valid X-API-Key principal (any scope; per-endpoint scope checks via IApiKeyContext).
+    options.AddPolicy("ExternalApi", policy =>
+        policy.AddAuthenticationSchemes(BlogService.API.Security.ApiKeyAuthHandler.SchemeName)
+              .RequireAuthenticatedUser());
 });
 
 // S04: auth context, security event logging, authorization handlers, rate limiter
@@ -251,6 +259,9 @@ builder.Services.AddScoped<BlogService.Infrastructure.Services.PostService>();
 builder.Services.AddScoped<BlogService.Infrastructure.Services.EngagementService>();
 builder.Services.AddScoped<BlogService.Infrastructure.Services.CommentService>();
 builder.Services.AddScoped<BlogService.Infrastructure.Services.CollectionService>();
+builder.Services.AddScoped<BlogService.Infrastructure.Services.ApiKeyService>();
+builder.Services.AddScoped<BlogService.API.Security.IApiKeyContext,
+                           BlogService.API.Security.ApiKeyContextAccessor>();
 builder.Services.AddSingleton<BlogService.Application.Interfaces.IContentSanitizer,
                               BlogService.Infrastructure.Security.HtmlContentSanitizer>();
 builder.Services.AddScoped<BlogService.Application.Interfaces.Events.IEventHandler,

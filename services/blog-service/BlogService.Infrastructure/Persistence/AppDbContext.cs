@@ -51,6 +51,14 @@ public class AppDbContext : DbContext
     // User settings (S26)
     public DbSet<UserSettings> UserSettings => Set<UserSettings>();
 
+    // Developer API keys (S28/S29)
+    public DbSet<ApiKey> ApiKeys => Set<ApiKey>();
+    public DbSet<ApiKeyScope> ApiKeyScopes => Set<ApiKeyScope>();
+    public DbSet<ApiKeyUsageDaily> ApiKeyUsageDaily => Set<ApiKeyUsageDaily>();
+    public DbSet<ApiKeyAuditLog> ApiKeyAuditLogs => Set<ApiKeyAuditLog>();
+    public DbSet<ApiKeyIpRule> ApiKeyIpRules => Set<ApiKeyIpRule>();
+    public DbSet<IdempotencyRecord> IdempotencyRecords => Set<IdempotencyRecord>();
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         base.OnModelCreating(modelBuilder);

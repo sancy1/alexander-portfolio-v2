@@ -77,6 +77,32 @@ public sealed class CommentsController : ControllerBase
             comment.CreatedAt, false));
     }
 
+    /// <summary>Hide a comment — post author, comment author, or admin (S24).</summary>
+    [HttpPost("{commentId:guid}/hide")]
+    [Authorize(Policy = "UserOrAdmin")]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> Hide(Guid postId, Guid commentId, CancellationToken ct)
+    {
+        var auth = _auth.Current;
+        if (!auth.IsAuthenticated) return Unauthorized();
+        var ok = await _comments.ModerateAsync(commentId, auth.UserId, auth.IsAdmin, hide: true, ct);
+        return ok ? NoContent() : NotFound();
+    }
+
+    /// <summary>Unhide a comment — same permissions as hide.</summary>
+    [HttpPost("{commentId:guid}/unhide")]
+    [Authorize(Policy = "UserOrAdmin")]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> Unhide(Guid postId, Guid commentId, CancellationToken ct)
+    {
+        var auth = _auth.Current;
+        if (!auth.IsAuthenticated) return Unauthorized();
+        var ok = await _comments.ModerateAsync(commentId, auth.UserId, auth.IsAdmin, hide: false, ct);
+        return ok ? NoContent() : NotFound();
+    }
+
     /// <summary>Delete own comment (or admin).</summary>
     [HttpDelete("{commentId:guid}")]
     [Authorize(Policy = "UserOrAdmin")]

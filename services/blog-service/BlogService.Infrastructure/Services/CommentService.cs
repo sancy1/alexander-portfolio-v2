@@ -81,6 +81,22 @@ public sealed class CommentService
         return depth;
     }
 
+    /// <summary>Hide/unhide a comment — post author or admin (S24).</summary>
+    public async Task<bool> ModerateAsync(Guid commentId, Guid actorId, bool isAdmin, bool hide, CancellationToken ct = default)
+    {
+        var comment = await _db.Comments.FirstOrDefaultAsync(c => c.Id == commentId, ct);
+        if (comment is null) return false;
+        var post = await _db.Posts.AsNoTracking()
+            .FirstOrDefaultAsync(p => p.Id == comment.PostId, ct);
+        if (post is null) return false;
+        if (post.AuthorId != actorId && comment.AuthorId != actorId && !isAdmin) return false;
+
+        comment.Status = hide ? "hidden" : "visible";
+        comment.UpdatedAt = DateTime.UtcNow;
+        await _db.SaveChangesAsync(ct);
+        return true;
+    }
+
     /// <summary>Soft-delete own comment (or admin). Returns false when not found/forbidden.</summary>
     public async Task<bool> DeleteAsync(Guid commentId, Guid userId, bool isAdmin, CancellationToken ct = default)
     {

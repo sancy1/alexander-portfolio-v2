@@ -37,6 +37,11 @@ public class AppDbContext : DbContext
     // Comments (S23)
     public DbSet<Comment> Comments => Set<Comment>();
 
+    // Collections + reading history (S25)
+    public DbSet<Collection> Collections => Set<Collection>();
+    public DbSet<CollectionItem> CollectionItems => Set<CollectionItem>();
+    public DbSet<ReadingHistory> ReadingHistory => Set<ReadingHistory>();
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         base.OnModelCreating(modelBuilder);

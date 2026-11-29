@@ -224,6 +224,75 @@ namespace BlogService.Infrastructure.Migrations
                         });
                 });
 
+            modelBuilder.Entity("BlogService.Domain.Entities.Collection", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("id")
+                        .HasDefaultValueSql("gen_random_uuid()");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamptz")
+                        .HasColumnName("created_at")
+                        .HasDefaultValueSql("now()");
+
+                    b.Property<string>("Description")
+                        .HasColumnType("text")
+                        .HasColumnName("description");
+
+                    b.Property<bool>("IsPublic")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false)
+                        .HasColumnName("is_public");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasColumnType("varchar(200)")
+                        .HasColumnName("name");
+
+                    b.Property<DateTime?>("UpdatedAt")
+                        .HasColumnType("timestamptz")
+                        .HasColumnName("updated_at");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("user_id");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("UserId")
+                        .HasDatabaseName("ix_collections_user");
+
+                    b.ToTable("collections", "blog");
+                });
+
+            modelBuilder.Entity("BlogService.Domain.Entities.CollectionItem", b =>
+                {
+                    b.Property<Guid>("CollectionId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("collection_id");
+
+                    b.Property<Guid>("PostId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("post_id");
+
+                    b.Property<DateTime>("AddedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamptz")
+                        .HasColumnName("added_at")
+                        .HasDefaultValueSql("now()");
+
+                    b.HasKey("CollectionId", "PostId");
+
+                    b.HasIndex("PostId")
+                        .HasDatabaseName("ix_collection_items_post");
+
+                    b.ToTable("collection_items", "blog");
+                });
+
             modelBuilder.Entity("BlogService.Domain.Entities.Comment", b =>
                 {
                     b.Property<Guid>("Id")
@@ -980,6 +1049,43 @@ namespace BlogService.Infrastructure.Migrations
 
                             t.HasCheckConstraint("chk_post_versions_number", "version_number >= 1");
                         });
+                });
+
+            modelBuilder.Entity("BlogService.Domain.Entities.ReadingHistory", b =>
+                {
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("user_id");
+
+                    b.Property<Guid>("PostId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("post_id");
+
+                    b.Property<DateTime>("FirstReadAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamptz")
+                        .HasColumnName("first_read_at")
+                        .HasDefaultValueSql("now()");
+
+                    b.Property<DateTime>("LastReadAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamptz")
+                        .HasColumnName("last_read_at")
+                        .HasDefaultValueSql("now()");
+
+                    b.Property<int>("ReadCount")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(1)
+                        .HasColumnName("read_count");
+
+                    b.HasKey("UserId", "PostId");
+
+                    b.HasIndex("UserId", "LastReadAt")
+                        .IsDescending(false, true)
+                        .HasDatabaseName("ix_reading_history_user");
+
+                    b.ToTable("reading_history", "blog");
                 });
 
             modelBuilder.Entity("BlogService.Domain.Entities.Tag", b =>

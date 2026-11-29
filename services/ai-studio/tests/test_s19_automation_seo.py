@@ -1,4 +1,5 @@
 """S19 tests: automation schedules + SEO pass."""
+
 from __future__ import annotations
 
 import os
@@ -30,9 +31,14 @@ def _session(first_row=None, all_rows=None, scalar=None):
 
 def _sched_row(**kw):
     base = {
-        "id": uuid.uuid4(), "name": "daily post", "prompt": "write about X",
-        "role": "primary", "interval_seconds": 86400, "enabled": True,
-        "last_run_at": None, "next_run_at": datetime.now(),
+        "id": uuid.uuid4(),
+        "name": "daily post",
+        "prompt": "write about X",
+        "role": "primary",
+        "interval_seconds": 86400,
+        "enabled": True,
+        "last_run_at": None,
+        "next_run_at": datetime.now(),
         "created_at": datetime.now(),
     }
     base.update(kw)
@@ -72,8 +78,15 @@ async def test_claim_due_returns_schedules():
 
 @pytest.mark.asyncio
 async def test_run_due_enqueues_jobs():
-    sched = {"id": uuid.uuid4(), "user_id": uuid.uuid4(), "user_type": "user",
-             "name": "n", "prompt": "p", "role": "primary", "interval_seconds": 3600}
+    sched = {
+        "id": uuid.uuid4(),
+        "user_id": uuid.uuid4(),
+        "user_type": "user",
+        "name": "n",
+        "prompt": "p",
+        "role": "primary",
+        "interval_seconds": 3600,
+    }
     session = _session(all_rows=[sched])
     svc = AutomationService(session)
     with patch.object(JobService, "enqueue", new=AsyncMock()) as mock_enq:
@@ -84,19 +97,72 @@ async def test_run_due_enqueues_jobs():
 
 
 @pytest.mark.asyncio
+async def test_create_blog_schedule_requires_content():
+    svc = AutomationService(_session())
+    with pytest.raises(JobError) as ei:
+        await svc.create(uuid.uuid4(), "user", "n", kind="blog")
+    assert ei.value.code == "MISSING_CONTENT"
+
+
+@pytest.mark.asyncio
+async def test_create_ai_schedule_requires_prompt():
+    svc = AutomationService(_session())
+    with pytest.raises(JobError) as ei:
+        await svc.create(uuid.uuid4(), "user", "n", prompt="")
+    assert ei.value.code == "MISSING_PROMPT"
+
+
+@pytest.mark.asyncio
+async def test_run_due_blog_kind_publishes_scheduled_post():
+    from datetime import UTC
+
+    sched = {
+        "id": uuid.uuid4(),
+        "user_id": uuid.uuid4(),
+        "user_type": "user",
+        "name": "launch post",
+        "kind": "blog",
+        "prompt": "",
+        "role": "primary",
+        "interval_seconds": 3600,
+        "title": "Hello",
+        "body_markdown": "# Hi",
+        "excerpt": "ex",
+        "next_run_at": datetime.now(UTC),
+    }
+    session = _session(all_rows=[sched])
+    svc = AutomationService(session)
+    fake_blog = AsyncMock()
+    fake_blog.create_draft = AsyncMock(return_value={"post_id": "p1", "status": "scheduled"})
+    with patch("app.infrastructure.blog_client.get_blog_client", return_value=fake_blog):
+        n = await svc.run_due()
+    assert n == 1
+    payload = fake_blog.create_draft.await_args.args[0]
+    assert payload["origin"] == "manual"
+    assert payload["scheduled_at"] is not None
+    assert payload["result"]["title"] == "Hello"
+
+
+@pytest.mark.asyncio
 async def test_seo_pass_saves_artifact():
     session = _session(first_row=("Title", "prompt"))
     svc = JobService(session)
     job = {"id": uuid.uuid4(), "prompt": "p", "role": "primary", "user_type": "user"}
     fake_router = AsyncMock()
-    fake_router.generate = AsyncMock(return_value=(
-        MagicMock(text="Meta description: great post", prompt_tokens=1, completion_tokens=1),
-        MagicMock(provider_name="fake", model_name="m"),
-    ))
-    with patch("app.application.prompt_service.PromptService.render",
-               new=AsyncMock(return_value="rendered")), \
-         patch("app.application.model_router.ModelRouter", return_value=fake_router), \
-         patch("app.application.custom_provider_service.CustomProviderService"):
+    fake_router.generate = AsyncMock(
+        return_value=(
+            MagicMock(text="Meta description: great post", prompt_tokens=1, completion_tokens=1),
+            MagicMock(provider_name="fake", model_name="m"),
+        )
+    )
+    with (
+        patch(
+            "app.application.prompt_service.PromptService.render",
+            new=AsyncMock(return_value="rendered"),
+        ),
+        patch("app.application.model_router.ModelRouter", return_value=fake_router),
+        patch("app.application.custom_provider_service.CustomProviderService"),
+    ):
         seo = await svc._seo_pass(job, uuid.uuid4(), "# T\nbody")
     assert seo is not None
     assert "great post" in seo["text"]
@@ -107,6 +173,8 @@ async def test_seo_pass_failure_returns_none():
     session = _session()
     svc = JobService(session)
     job = {"id": uuid.uuid4(), "prompt": "p", "role": "primary", "user_type": "user"}
-    with patch("app.application.prompt_service.PromptService.render",
-               new=AsyncMock(side_effect=Exception("no prompt"))):
+    with patch(
+        "app.application.prompt_service.PromptService.render",
+        new=AsyncMock(side_effect=Exception("no prompt")),
+    ):
         assert await svc._seo_pass(job, uuid.uuid4(), "text") is None

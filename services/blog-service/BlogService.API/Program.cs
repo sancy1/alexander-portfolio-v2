@@ -261,6 +261,7 @@ builder.Services.AddScoped<BlogService.Application.Interfaces.Events.IEventHandl
 builder.Services.AddScoped<BlogService.Application.Interfaces.Events.IEventHandler,
                            BlogService.Infrastructure.Events.Handlers.SocialUserPermanentlyDeletedHandler>();
 builder.Services.AddHostedService<BlogService.Infrastructure.BackgroundServices.AuthInboxPollerJob>();
+builder.Services.AddHostedService<BlogService.Infrastructure.BackgroundServices.ScheduledPostPublisherJob>();
 
 // Named HttpClient for auth-service with resilience handler (member sync, profile lookups)
 var authServiceUrl = Environment.GetEnvironmentVariable("AUTH_SERVICE_URL") ?? "http://localhost:5000";

@@ -161,7 +161,7 @@ public sealed class InternalController : ControllerBase
         {
             return BadRequest(new { error = "job_id and user_id are required" });
         }
-        if (origin is not (PostOrigin.AiAssisted or PostOrigin.Autonomous or PostOrigin.Imported))
+        if (origin is not (PostOrigin.Manual or PostOrigin.AiAssisted or PostOrigin.Autonomous or PostOrigin.Imported))
         {
             return BadRequest(new { error = $"Invalid origin '{origin}'" });
         }
@@ -171,6 +171,7 @@ public sealed class InternalController : ControllerBase
         var bodyHtml = ReadString(result, "body_html", "bodyHtml", "html", "content");
         var bodyMarkdown = ReadString(result, "body_markdown", "bodyMarkdown", "markdown");
         var excerpt = ReadString(result, "excerpt", "summary");
+        var scheduledAt = ReadDateTime(root, "scheduled_at", "scheduledAt");
 
         if (string.IsNullOrWhiteSpace(title))
         {
@@ -206,7 +207,8 @@ public sealed class InternalController : ControllerBase
             Excerpt = excerpt,
             BodyHtml = sanitizedHtml,
             BodyMarkdown = bodyMarkdown,
-            Status = PostStatus.Draft,
+            Status = scheduledAt is not null ? PostStatus.Scheduled : PostStatus.Draft,
+            ScheduledAt = scheduledAt,
             Origin = origin,
             CreatedAt = DateTime.UtcNow
         };
@@ -334,6 +336,21 @@ public sealed class InternalController : ControllerBase
             {
                 if (prop.ValueKind == JsonValueKind.String
                     && Guid.TryParse(prop.GetString(), out var g)) return g;
+            }
+        }
+        return null;
+    }
+
+    private static DateTime? ReadDateTime(JsonElement el, params string[] names)
+    {
+        foreach (var name in names)
+        {
+            if (el.ValueKind == JsonValueKind.Object
+                && el.TryGetProperty(name, out var prop)
+                && prop.ValueKind == JsonValueKind.String
+                && DateTime.TryParse(prop.GetString(), out var dt))
+            {
+                return DateTime.SpecifyKind(dt, DateTimeKind.Utc);
             }
         }
         return null;

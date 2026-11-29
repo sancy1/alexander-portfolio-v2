@@ -206,4 +206,52 @@ public sealed class ApiKeyServiceTests : IDisposable
         ApiKeyService.HasScope(key, "posts:delete").Should().BeFalse();
         ApiKeyService.HasScope(key, "admin:all").Should().BeFalse();
     }
+
+    // ---- S31 security suite ----
+
+    [Fact]
+    public async Task BruteForce_100RandomKeys_AllReturnNull_NoEnumeration()
+    {
+        // Uniform null for every guess — no distinction between unknown key,
+        // wrong secret, or malformed format (no enumeration oracle).
+        for (var i = 0; i < 100; i++)
+        {
+            var guess = $"bp_live_{Guid.NewGuid():N}_{Guid.NewGuid():N}";
+            (await _service.AuthenticateAsync(guess)).Should().BeNull();
+        }
+    }
+
+    [Fact]
+    public async Task ScopeEscalation_AdminScope_NotGrantable()
+    {
+        // "admin:all" / "*" are not in AllowedScopes — silently filtered at creation.
+        var (key, _) = (await _service.CreateAsync(_userId, "k", "live",
+            new[] { "posts:read", "admin:all", "*", "media:delete" }, null))!.Value;
+        ApiKeyService.HasScope(key, "admin:all").Should().BeFalse();
+        ApiKeyService.HasScope(key, "*").Should().BeFalse();
+        ApiKeyService.HasScope(key, "media:delete").Should().BeTrue(); // valid scope kept
+    }
+
+    [Fact]
+    public async Task LeakedKey_RevokedKey_RejectedImmediately()
+    {
+        var (key, raw) = (await _service.CreateAsync(_userId, "k", "live",
+            new[] { "posts:read" }, null))!.Value;
+        (await _service.AuthenticateAsync(raw)).Should().NotBeNull();
+        await _service.RevokeAsync(key.Id, _userId, false, "leaked");
+        (await _service.AuthenticateAsync(raw)).Should().BeNull();
+    }
+
+    [Fact]
+    public async Task TimingCompare_WrongSecretAndUnknownId_BothNull()
+    {
+        // Both failure modes return null identically — constant-time compare
+        // (CryptographicOperations.FixedTimeEquals) prevents timing oracle.
+        var (key, raw) = (await _service.CreateAsync(_userId, "k", "live",
+            new[] { "posts:read" }, null))!.Value;
+        var parsed = ApiKeyService.ParseKey(raw)!.Value;
+        var wrongSecret = $"bp_{parsed.Env}_{parsed.PublicKeyId}_{new string('x', 43)}";
+        (await _service.AuthenticateAsync(wrongSecret)).Should().BeNull();
+        (await _service.AuthenticateAsync($"bp_live_{Guid.NewGuid():N}_{parsed.Secret}")).Should().BeNull();
+    }
 }

@@ -5,6 +5,7 @@
 
 using System.Security.Claims;
 using System.Text.Encodings.Web;
+using BlogService.Application.Interfaces;
 using BlogService.Infrastructure.Services;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.Extensions.Options;
@@ -17,15 +18,18 @@ public sealed class ApiKeyAuthHandler : AuthenticationHandler<AuthenticationSche
     public const string HeaderName = "X-API-Key";
 
     private readonly ApiKeyService _keys;
+    private readonly IRateLimiter _limiter;
 
     public ApiKeyAuthHandler(
         IOptionsMonitor<AuthenticationSchemeOptions> options,
         ILoggerFactory logger,
         UrlEncoder encoder,
-        ApiKeyService keys)
+        ApiKeyService keys,
+        IRateLimiter limiter)
         : base(options, logger, encoder)
     {
         _keys = keys;
+        _limiter = limiter;
     }
 
     protected override async Task<AuthenticateResult> HandleAuthenticateAsync()
@@ -34,6 +38,14 @@ public sealed class ApiKeyAuthHandler : AuthenticationHandler<AuthenticationSche
             || string.IsNullOrWhiteSpace(raw))
         {
             return AuthenticateResult.NoResult();
+        }
+
+        // S31: per-IP brute-force limit — 60 auth attempts/min/IP. Beyond that,
+        // fail fast WITHOUT the DB lookup so key guessing can't hammer the database.
+        var ip = Context.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+        if (!await _limiter.TryAcquireAsync("apikey-auth", ip, 60, TimeSpan.FromMinutes(1), Context.RequestAborted))
+        {
+            return AuthenticateResult.Fail("Too many authentication attempts");
         }
 
         var key = await _keys.AuthenticateAsync(raw.ToString(), Context.RequestAborted);

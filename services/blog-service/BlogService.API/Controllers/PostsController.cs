@@ -52,6 +52,7 @@ public sealed class PostsController : ControllerBase
     private readonly IAuthContext _auth;
     private readonly ISecurityEventLogger _securityLog;
     private readonly BlogService.Infrastructure.Persistence.AppDbContext _db;
+    private readonly BlogService.Infrastructure.Services.UrlImportService _urlImport;
     private readonly ILogger<PostsController> _logger;
 
     public PostsController(
@@ -59,12 +60,14 @@ public sealed class PostsController : ControllerBase
         IAuthContext auth,
         ISecurityEventLogger securityLog,
         BlogService.Infrastructure.Persistence.AppDbContext db,
+        BlogService.Infrastructure.Services.UrlImportService urlImport,
         ILogger<PostsController> logger)
     {
         _posts = posts;
         _auth = auth;
         _securityLog = securityLog;
         _db = db;
+        _urlImport = urlImport;
         _logger = logger;
     }
 
@@ -91,6 +94,250 @@ public sealed class PostsController : ControllerBase
             return StatusCode(500, new { error = "Failed to create post" });
         }
     }
+
+    /// <summary>
+    /// Import a post as a draft (S36). JSON body:
+    /// { type: "paste"|"url", content?, url?, title? }
+    /// paste → markdown/text body; url → SSRF-guarded fetch, HTML sanitized.
+    /// </summary>
+    [HttpPost("import")]
+    [ProducesResponseType(typeof(PostResponse), StatusCodes.Status201Created)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    public async Task<IActionResult> Import([FromBody] ImportPostRequest request, CancellationToken ct)
+    {
+        var auth = _auth.Current;
+        if (!auth.IsAuthenticated) return Unauthorized();
+
+        string? title = request.Title;
+        string? bodyHtml = null;
+        string? bodyMarkdown = null;
+        string? excerpt = null;
+
+        switch (request.Type?.ToLowerInvariant())
+        {
+            case "paste":
+                if (string.IsNullOrWhiteSpace(request.Content))
+                    return BadRequest(new { error = "content is required for paste import" });
+                bodyMarkdown = request.Content;
+                bodyHtml = MarkdownToHtml(request.Content);
+                excerpt = Truncate(UrlImportService.ToPlainText(request.Content), 300);
+                break;
+
+            case "url":
+                if (string.IsNullOrWhiteSpace(request.Url))
+                    return BadRequest(new { error = "url is required for url import" });
+                var fetched = await _urlImport.FetchAsync(request.Url, ct);
+                if (!fetched.Success)
+                    return BadRequest(new { error = fetched.Error ?? "fetch_failed" });
+                title ??= UrlImportService.ExtractTitle(fetched.Html!);
+                bodyHtml = fetched.Html;
+                bodyMarkdown = UrlImportService.ToPlainText(fetched.Html!);
+                excerpt = Truncate(bodyMarkdown, 300);
+                break;
+
+            default:
+                return BadRequest(new { error = "type must be 'paste' or 'url'" });
+        }
+
+        if (string.IsNullOrWhiteSpace(title))
+            title = "Imported post";
+
+        try
+        {
+            var post = await _posts.CreateDraftAsync(
+                auth.UserId, title, excerpt, bodyHtml, bodyMarkdown,
+                request.CategoryId, ct, origin: PostOrigin.Imported);
+            return CreatedAtAction(nameof(GetById), new { id = post.Id }, ToResponse(post));
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to import post for user {UserId}", auth.UserId);
+            return StatusCode(500, new { error = "Failed to import post" });
+        }
+    }
+
+    /// <summary>
+    /// Import a post from an uploaded .md/.html/.txt file (S36, multipart).
+    /// </summary>
+    [HttpPost("import-file")]
+    [Consumes("multipart/form-data")]
+    [ProducesResponseType(typeof(PostResponse), StatusCodes.Status201Created)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    public async Task<IActionResult> ImportFile(
+        IFormFile file, [FromForm] string? title = null, CancellationToken ct = default)
+    {
+        var auth = _auth.Current;
+        if (!auth.IsAuthenticated) return Unauthorized();
+        if (file is null || file.Length == 0)
+            return BadRequest(new { error = "file is required" });
+        if (file.Length > 2 * 1024 * 1024)
+            return BadRequest(new { error = "file_too_large" });
+
+        var ext = Path.GetExtension(file.FileName).ToLowerInvariant();
+        if (ext is not (".md" or ".markdown" or ".html" or ".htm" or ".txt"))
+            return BadRequest(new { error = "unsupported_file_type" });
+
+        string content;
+        using (var reader = new StreamReader(file.OpenReadStream()))
+        {
+            content = await reader.ReadToEndAsync(ct);
+        }
+
+        string? bodyHtml;
+        string? bodyMarkdown;
+        if (ext is ".html" or ".htm")
+        {
+            bodyHtml = content;
+            bodyMarkdown = UrlImportService.ToPlainText(content);
+        }
+        else
+        {
+            bodyMarkdown = content;
+            bodyHtml = MarkdownToHtml(content);
+        }
+
+        try
+        {
+            var post = await _posts.CreateDraftAsync(
+                auth.UserId, title ?? Path.GetFileNameWithoutExtension(file.FileName),
+                Truncate(UrlImportService.ToPlainText(content), 300),
+                bodyHtml, bodyMarkdown, null, ct, origin: PostOrigin.Imported);
+            return CreatedAtAction(nameof(GetById), new { id = post.Id }, ToResponse(post));
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to import file post for user {UserId}", auth.UserId);
+            return StatusCode(500, new { error = "Failed to import post" });
+        }
+    }
+
+    /// <summary>List media attached to a post (owner only).</summary>
+    [HttpGet("{id:guid}/media")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> ListMedia(Guid id, CancellationToken ct)
+    {
+        var auth = _auth.Current;
+        if (!auth.IsAuthenticated) return Unauthorized();
+        var post = await _db.Posts.AsNoTracking()
+            .FirstOrDefaultAsync(p => p.Id == id && !p.IsDeleted, ct);
+        if (post is null || (post.AuthorId != auth.UserId && !auth.IsAdmin)) return NotFound();
+
+        var items = await _db.PostMedia.AsNoTracking()
+            .Where(m => m.PostId == id)
+            .OrderBy(m => m.Position)
+            .Join(_db.MediaAssets, m => m.MediaAssetId, a => a.Id,
+                (m, a) => new
+                {
+                    m.Id, m.Role, m.Position, m.AltText,
+                    mediaId = a.Id, url = a.Url, thumbnailUrl = a.ThumbnailUrl,
+                    contentType = a.ContentType, fileSize = a.FileSize,
+                })
+            .ToListAsync(ct);
+        return Ok(new { items });
+    }
+
+    /// <summary>Attach an owned media asset to a post (S36).</summary>
+    [HttpPost("{id:guid}/media")]
+    [ProducesResponseType(StatusCodes.Status201Created)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> AttachMedia(Guid id, [FromBody] AttachMediaRequest request, CancellationToken ct)
+    {
+        var auth = _auth.Current;
+        if (!auth.IsAuthenticated) return Unauthorized();
+
+        var post = await _db.Posts
+            .FirstOrDefaultAsync(p => p.Id == id && !p.IsDeleted, ct);
+        if (post is null || (post.AuthorId != auth.UserId && !auth.IsAdmin)) return NotFound();
+
+        var asset = await _db.MediaAssets.AsNoTracking()
+            .FirstOrDefaultAsync(a => a.Id == request.MediaId && a.OwnerId == auth.UserId
+                && a.IsActive && a.DeletedAt == null, ct);
+        if (asset is null) return BadRequest(new { error = "media_not_found_or_not_owned" });
+
+        var role = request.Role?.ToLowerInvariant() is "gallery" or "attachment" ? request.Role.ToLowerInvariant() : "inline";
+        var position = await _db.PostMedia.CountAsync(m => m.PostId == id, ct);
+        var link = new PostMedia
+        {
+            Id = Guid.NewGuid(),
+            PostId = id,
+            MediaAssetId = asset.Id,
+            Role = role,
+            Position = position,
+            AltText = request.AltText,
+            CreatedAt = DateTime.UtcNow,
+        };
+        _db.PostMedia.Add(link);
+        await _db.SaveChangesAsync(ct);
+        return StatusCode(StatusCodes.Status201Created, new { id = link.Id, mediaId = asset.Id, url = asset.Url });
+    }
+
+    /// <summary>Detach media from a post (owner only).</summary>
+    [HttpDelete("{id:guid}/media/{mediaLinkId:guid}")]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> DetachMedia(Guid id, Guid mediaLinkId, CancellationToken ct)
+    {
+        var auth = _auth.Current;
+        if (!auth.IsAuthenticated) return Unauthorized();
+        var post = await _db.Posts.AsNoTracking()
+            .FirstOrDefaultAsync(p => p.Id == id && !p.IsDeleted, ct);
+        if (post is null || (post.AuthorId != auth.UserId && !auth.IsAdmin)) return NotFound();
+
+        var link = await _db.PostMedia
+            .FirstOrDefaultAsync(m => m.Id == mediaLinkId && m.PostId == id, ct);
+        if (link is null) return NotFound();
+        _db.PostMedia.Remove(link);
+        await _db.SaveChangesAsync(ct);
+        return NoContent();
+    }
+
+    /// <summary>Minimal markdown → HTML (headings, lists, bold/italic, links, paragraphs).</summary>
+    private static string MarkdownToHtml(string markdown)
+    {
+        var escaped = System.Net.WebUtility.HtmlEncode(markdown);
+        var html = System.Text.RegularExpressions.Regex.Replace(escaped,
+            @"^######\s+(.+)$", "<h6>$1</h6>", System.Text.RegularExpressions.RegexOptions.Multiline);
+        html = System.Text.RegularExpressions.Regex.Replace(html,
+            @"^###\s+(.+)$", "<h3>$1</h3>", System.Text.RegularExpressions.RegexOptions.Multiline);
+        html = System.Text.RegularExpressions.Regex.Replace(html,
+            @"^##\s+(.+)$", "<h2>$1</h2>", System.Text.RegularExpressions.RegexOptions.Multiline);
+        html = System.Text.RegularExpressions.Regex.Replace(html,
+            @"^#\s+(.+)$", "<h1>$1</h1>", System.Text.RegularExpressions.RegexOptions.Multiline);
+        html = System.Text.RegularExpressions.Regex.Replace(html,
+            @"\*\*(.+?)\*\*", "<strong>$1</strong>", System.Text.RegularExpressions.RegexOptions.Singleline);
+        html = System.Text.RegularExpressions.Regex.Replace(html,
+            @"\*(.+?)\*", "<em>$1</em>", System.Text.RegularExpressions.RegexOptions.Singleline);
+        html = System.Text.RegularExpressions.Regex.Replace(html,
+            @"\[([^\]]+)\]\((https?://[^)\s]+)\)", "<a href=\"$2\">$1</a>", System.Text.RegularExpressions.RegexOptions.Singleline);
+        // paragraphs: double-newline separated blocks
+        var blocks = html.Split(new[] { "\n\n" }, StringSplitOptions.RemoveEmptyEntries);
+        var sb = new System.Text.StringBuilder();
+        foreach (var block in blocks)
+        {
+            var b = block.Trim();
+            if (b.StartsWith("<h") || b.StartsWith("<ul") || b.StartsWith("<ol")) { sb.Append(b).Append('\n'); continue; }
+            var lines = b.Split('\n');
+            var isList = lines.All(l => l.TrimStart().StartsWith("- ") || l.TrimStart().StartsWith("* "));
+            if (isList)
+            {
+                sb.Append("<ul>");
+                foreach (var l in lines) sb.Append("<li>").Append(l.TrimStart()[2..]).Append("</li>");
+                sb.Append("</ul>\n");
+            }
+            else
+            {
+                sb.Append("<p>").Append(b.Replace("\n", "<br/>")).Append("</p>\n");
+            }
+        }
+        return sb.ToString();
+    }
+
+    private static string? Truncate(string? s, int max) =>
+        s is null ? null : s.Length <= max ? s : s[..max];
 
     /// <summary>Public feed: published posts only, paginated (S09). Anonymous.</summary>
     [HttpGet]

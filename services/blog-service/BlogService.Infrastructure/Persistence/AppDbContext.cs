@@ -61,6 +61,7 @@ public class AppDbContext : DbContext
 
     // Media (S29 — ImageKit-hosted assets)
     public DbSet<MediaAsset> MediaAssets => Set<MediaAsset>();
+    public DbSet<PostMedia> PostMedia => Set<PostMedia>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {

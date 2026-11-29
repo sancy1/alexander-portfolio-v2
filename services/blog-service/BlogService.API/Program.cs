@@ -343,6 +343,15 @@ builder.Services.AddHttpClient("imagekit-api", client =>
 })
 .AddResilientHandler("imagekit-api");
 
+// Named HttpClient for SSRF-guarded URL import (S36) — no base address,
+// per-request absolute URLs; redirects handled manually in UrlImportService.
+builder.Services.AddHttpClient("url-import", client =>
+{
+    client.Timeout = BlogService.Infrastructure.Services.UrlImportService.Timeout;
+    client.MaxResponseContentBufferSize = BlogService.Infrastructure.Services.UrlImportService.MaxBytes;
+});
+builder.Services.AddScoped<BlogService.Infrastructure.Services.UrlImportService>();
+
 // Named HttpClient for risk-service (S30 abuse escalation events)
 var riskServiceUrl = Environment.GetEnvironmentVariable("RISK_SERVICE_URL") ?? "http://localhost:5100";
 builder.Services.AddHttpClient("risk-service", client =>

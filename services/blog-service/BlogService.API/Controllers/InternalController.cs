@@ -30,6 +30,7 @@ public sealed class InternalController : ControllerBase
 {
     private readonly AppDbContext _db;
     private readonly PostService _posts;
+    private readonly MediaService _media;
     private readonly IContentSanitizer _sanitizer;
     private readonly IOutboxEmitter _outbox;
     private readonly IConfiguration _configuration;
@@ -38,6 +39,7 @@ public sealed class InternalController : ControllerBase
     public InternalController(
         AppDbContext db,
         PostService posts,
+        MediaService media,
         IContentSanitizer sanitizer,
         IOutboxEmitter outbox,
         IConfiguration configuration,
@@ -45,6 +47,7 @@ public sealed class InternalController : ControllerBase
     {
         _db = db;
         _posts = posts;
+        _media = media;
         _sanitizer = sanitizer;
         _outbox = outbox;
         _configuration = configuration;
@@ -88,6 +91,78 @@ public sealed class InternalController : ControllerBase
         }
 
         return identity.Length > 0 ? identity : "ai-studio";
+    }
+
+    /// <summary>
+    /// POST /internal/v1/media/import — AI Studio pushes a generated/imported
+    /// image here; blog validates (type allowlist + magic bytes + size), stores
+    /// via ImageKit, and returns the media_id for post attachment (S36).
+    /// Form fields: file (required), user_id (owner, must be active member),
+    /// alt_text (optional), post_id (optional — attaches as inline media).
+    /// </summary>
+    [HttpPost("media/import")]
+    [ProducesResponseType(StatusCodes.Status201Created)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [Consumes("multipart/form-data")]
+    public async Task<IActionResult> ImportMedia(
+        IFormFile file, [FromForm] Guid user_id, [FromForm] string? alt_text = null,
+        [FromForm] Guid? post_id = null, CancellationToken ct = default)
+    {
+        if (AuthenticateCaller() is null)
+        {
+            return Unauthorized(new { error = "Invalid or missing API key" });
+        }
+        if (file is null || file.Length == 0)
+        {
+            return BadRequest(new { error = "file is required" });
+        }
+
+        var memberExists = await _db.BlogMembers.AsNoTracking()
+            .AnyAsync(m => m.Id == user_id && m.Status == "active", ct);
+        if (!memberExists)
+        {
+            return BadRequest(new { error = "user_id does not match an active blog member" });
+        }
+
+        var (asset, error) = await _media.UploadAsync(
+            user_id, file.OpenReadStream(), file.FileName,
+            file.ContentType ?? "application/octet-stream", file.Length, alt_text, ct);
+        if (asset is null)
+        {
+            return BadRequest(new { error = error ?? "upload_failed" });
+        }
+
+        if (post_id is not null)
+        {
+            var post = await _db.Posts
+                .FirstOrDefaultAsync(p => p.Id == post_id.Value && p.AuthorId == user_id && !p.IsDeleted, ct);
+            if (post is null)
+            {
+                return BadRequest(new { error = "post_id not found or not owned by user_id" });
+            }
+            var position = await _db.PostMedia.CountAsync(m => m.PostId == post.Id, ct);
+            _db.PostMedia.Add(new PostMedia
+            {
+                Id = Guid.NewGuid(),
+                PostId = post.Id,
+                MediaAssetId = asset.Id,
+                Role = "inline",
+                Position = position,
+                AltText = alt_text,
+                CreatedAt = DateTime.UtcNow,
+            });
+            await _db.SaveChangesAsync(ct);
+        }
+
+        return StatusCode(StatusCodes.Status201Created, new
+        {
+            media_id = asset.Id,
+            url = asset.Url,
+            thumbnail_url = asset.ThumbnailUrl,
+            content_type = asset.ContentType,
+            file_size = asset.FileSize,
+        });
     }
 
     /// <summary>

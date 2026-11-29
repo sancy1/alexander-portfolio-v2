@@ -50,7 +50,7 @@ public sealed class PostService
     /// <summary>Create a draft post owned by <paramref name="authorId"/>.</summary>
     public async Task<Post> CreateDraftAsync(
         Guid authorId, string title, string? excerpt, string? bodyHtml, string? bodyMarkdown,
-        Guid? categoryId, CancellationToken ct = default)
+        Guid? categoryId, CancellationToken ct = default, string? origin = null)
     {
         var post = new Post
         {
@@ -61,7 +61,7 @@ public sealed class PostService
             BodyMarkdown = bodyMarkdown,
             CategoryId = categoryId,
             Status = PostStatus.Draft,
-            Origin = PostOrigin.Manual,
+            Origin = origin ?? PostOrigin.Manual,
             CreatedAt = DateTime.UtcNow
         };
         ApplyComputedFields(post);

@@ -6,6 +6,7 @@ import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.dependencies.auth import AuthUser, get_current_user
@@ -25,6 +26,7 @@ class CreateJobRequest(BaseModel):
     role: str = Field(default="primary", pattern="^(primary|secondary|fallback)$")
     max_tokens: int | None = Field(default=None, ge=1, le=32_768)
     temperature: float = Field(default=0.7, ge=0.0, le=2.0)
+    context_post_ids: list[str] = Field(default_factory=list, max_length=20)
 
 
 def _job_json(v: JobView) -> dict:
@@ -62,6 +64,7 @@ async def create_job(
             body.temperature,
             correlation_id=getattr(request.state, "correlation_id", None),
             user_type=user.user_type,
+            context_post_ids=body.context_post_ids,
         )
     except UsageLimitExceeded as exc:
         raise HTTPException(
@@ -172,3 +175,103 @@ async def stream_job(
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
+
+
+# ---------- S17: artifacts + outline ----------
+
+
+@router.get("/{job_id}/artifacts")
+async def list_artifacts(
+    job_id: uuid.UUID, user: AuthUser = Depends(get_current_user), svc: JobService = Depends(_svc)
+):
+    try:
+        await svc.get(user.user_id, job_id)  # ownership
+    except JobError as exc:
+        raise HTTPException(
+            status_code=exc.status, detail={"code": exc.code, "message": str(exc)}
+        ) from exc
+    return {"artifacts": await svc.list_artifacts(job_id)}
+
+
+@router.post("/{job_id}/outline")
+async def generate_outline(
+    job_id: uuid.UUID,
+    user: AuthUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session),
+):
+    """Generate an article outline for a job using context posts + prompt template."""
+    from app.application.context_service import ContextService
+    from app.application.custom_provider_service import CustomProviderService
+    from app.application.model_router import ModelRouter
+    from app.application.prompt_service import PromptError, PromptService
+    from app.infrastructure.blog_client import get_blog_client
+
+    svc = JobService(session)
+    try:
+        job = await svc.get(user.user_id, job_id)
+    except JobError as exc:
+        raise HTTPException(
+            status_code=exc.status, detail={"code": exc.code, "message": str(exc)}
+        ) from exc
+
+    # fetch context post ids stored on the job
+    row = (
+        await session.execute(
+            text("SELECT context_post_ids FROM ai_studio.generation_jobs WHERE id = :id"),
+            {"id": job_id},
+        )
+    ).first()
+    post_ids = row[0] if row else []
+
+    ctx = await ContextService(get_blog_client()).assemble(user.user_id, post_ids)
+    prompts = PromptService(session)
+    try:
+        rendered = await prompts.render(
+            "outline",
+            {
+                "brief": job.prompt,
+                "context": ctx.render(),
+            },
+        )
+    except PromptError as exc:
+        raise HTTPException(
+            status_code=exc.status, detail={"code": exc.code, "message": str(exc)}
+        ) from exc
+
+    from app.core.config import get_settings
+
+    settings = get_settings()
+    api_keys = {
+        k: v
+        for k, v in {
+            "openai": settings.openai_api_key,
+            "anthropic": settings.anthropic_api_key,
+            "groq": settings.groq_api_key,
+        }.items()
+        if v
+    }
+    router = ModelRouter(
+        session,
+        api_keys=api_keys,
+        user_id=user.user_id,
+        custom_service=CustomProviderService(session),
+        include_admin_models=(user.user_type == "admin"),
+    )
+    completion, entry = await router.generate(rendered, role=job.role)
+    await svc.save_artifact(
+        job_id,
+        "outline",
+        {
+            "text": completion.text,
+            "provider": entry.provider_name,
+            "model": entry.model_name,
+            "contextTokens": ctx.total_tokens,
+            "contextTruncated": ctx.truncated,
+        },
+    )
+    return {
+        "outline": completion.text,
+        "provider": entry.provider_name,
+        "model": entry.model_name,
+        "contextTokens": ctx.total_tokens,
+    }

@@ -79,6 +79,7 @@ class JobService:
         temperature: float = 0.7,
         correlation_id: uuid.UUID | None = None,
         user_type: str = "user",
+        context_post_ids: list[str] | None = None,
     ) -> JobView:
         """Reserve allowance slot + insert queued job atomically."""
         usage = UsageService(self._session)
@@ -91,8 +92,8 @@ class JobService:
                     text(
                         f"""
                     INSERT INTO ai_studio.generation_jobs
-                        (user_id, prompt, role, max_tokens, temperature, correlation_id, user_type)
-                    VALUES (:uid, :prompt, :role, :max_tokens, :temp, :corr, :utype)
+                        (user_id, prompt, role, max_tokens, temperature, correlation_id, user_type, context_post_ids)
+                    VALUES (:uid, :prompt, :role, :max_tokens, :temp, :corr, :utype, CAST(:ctx AS jsonb))
                     RETURNING {_JOB_COLS}
                     """
                     ),
@@ -104,6 +105,7 @@ class JobService:
                         "temp": temperature,
                         "corr": correlation_id,
                         "utype": user_type,
+                        "ctx": json.dumps(context_post_ids or []),
                     },
                 )
             )
@@ -185,6 +187,43 @@ class JobService:
         await self.emit_event(job_id, "retried", {})
         await self._session.commit()
         return _row_to_view(row)
+
+    async def save_artifact(self, job_id: uuid.UUID, kind: str, data: dict) -> None:
+        await self._session.execute(
+            text(
+                """
+                INSERT INTO ai_studio.ai_job_artifacts (job_id, kind, data)
+                VALUES (:jid, :kind, CAST(:data AS jsonb))
+                """
+            ),
+            {"jid": job_id, "kind": kind, "data": json.dumps(data)},
+        )
+        await self._session.commit()
+
+    async def list_artifacts(self, job_id: uuid.UUID) -> list[dict]:
+        rows = (
+            (
+                await self._session.execute(
+                    text(
+                        """
+                    SELECT kind, data, created_at FROM ai_studio.ai_job_artifacts
+                    WHERE job_id = :jid ORDER BY created_at
+                    """
+                    ),
+                    {"jid": job_id},
+                )
+            )
+            .mappings()
+            .all()
+        )
+        return [
+            {
+                "kind": r["kind"],
+                "data": r["data"],
+                "createdAt": r["created_at"].isoformat() if r["created_at"] else None,
+            }
+            for r in rows
+        ]
 
     async def get(self, user_id: uuid.UUID, job_id: uuid.UUID) -> JobView:
         row = (

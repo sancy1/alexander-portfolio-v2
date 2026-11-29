@@ -241,3 +241,41 @@ async def delete_model(
         await svc.delete_model(model_id)
     except ByokError as exc:
         raise _byok_err(exc) from exc
+
+
+# ---------- prompts (S17) ----------
+
+from app.application.prompt_service import PromptError, PromptService  # noqa: E402
+
+
+def _prompts(session: AsyncSession = Depends(get_session)) -> PromptService:
+    return PromptService(session)
+
+
+class PromptVersionRequest(BaseModel):
+    template: str = Field(min_length=1)
+    variables: list[str] = Field(default_factory=list)
+
+
+@router.get("/prompts")
+async def list_prompts(
+    _admin: AuthUser = Depends(_require_admin),
+    svc: PromptService = Depends(_prompts),
+):
+    return {"prompts": await svc.list_prompts()}
+
+
+@router.post("/prompts/{name}/versions", status_code=201)
+async def create_prompt_version(
+    name: str,
+    body: PromptVersionRequest,
+    _admin: AuthUser = Depends(_require_admin),
+    svc: PromptService = Depends(_prompts),
+):
+    try:
+        version = await svc.create_version(name, body.template, body.variables)
+    except PromptError as exc:
+        raise HTTPException(
+            status_code=exc.status, detail={"code": exc.code, "message": str(exc)}
+        ) from exc
+    return {"name": name, "version": version}

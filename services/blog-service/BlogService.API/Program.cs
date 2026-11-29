@@ -249,6 +249,7 @@ builder.Services.AddScoped<BlogService.Application.Interfaces.Events.IEventHandl
 builder.Services.AddScoped<BlogService.Infrastructure.Services.MemberSyncService>();
 builder.Services.AddScoped<BlogService.Infrastructure.Services.PostService>();
 builder.Services.AddScoped<BlogService.Infrastructure.Services.EngagementService>();
+builder.Services.AddScoped<BlogService.Infrastructure.Services.CommentService>();
 builder.Services.AddSingleton<BlogService.Application.Interfaces.IContentSanitizer,
                               BlogService.Infrastructure.Security.HtmlContentSanitizer>();
 builder.Services.AddScoped<BlogService.Application.Interfaces.Events.IEventHandler,

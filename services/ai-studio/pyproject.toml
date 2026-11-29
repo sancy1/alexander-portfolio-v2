@@ -17,6 +17,7 @@ dependencies = [
     "pybreaker>=1.0",
     "redis>=5.0",
     "structlog>=24.1",
+    "cryptography>=42.0.0",
 ]
 
 [project.optional-dependencies]

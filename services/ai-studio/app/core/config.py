@@ -1,4 +1,5 @@
 """AI Studio core configuration — pydantic-settings (S03)."""
+
 from functools import lru_cache
 
 from pydantic import Field
@@ -42,6 +43,10 @@ class Settings(BaseSettings):
     # LLM providers (empty = provider disabled; fakes used in tests)
     openai_api_key: str = ""
     anthropic_api_key: str = ""
+
+    # BYOK envelope encryption (S13) — 32-byte key as 64-hex or base64
+    byok_master_key: str = ""
+    byok_key_version: int = 1
 
     # Limits
     max_request_body_bytes: int = 1_048_576  # 1 MiB

@@ -17,10 +17,19 @@ const roleClaim = "http://schemas.microsoft.com/ws/2008/06/identity/claims/role"
 // ValidateToken accepts both the notification API claims and ASP.NET Core claim names.
 func ValidateToken(tokenString string, cfg *config.JWTConfig) (uuid.UUID, string, error) {
 	token, err := jwt.Parse(tokenString, func(token *jwt.Token) (interface{}, error) {
-		if token.Method != jwt.SigningMethodHS256 {
+		switch token.Method.Alg() {
+		case jwt.SigningMethodHS256.Alg():
+			return []byte(cfg.Secret), nil
+		case jwt.SigningMethodRS256.Alg():
+			// S42/M-07: asymmetric tokens verified via JWKS.
+			if cfg.JWKSURL == "" {
+				return nil, fmt.Errorf("RS256 token but JWKS_URL not configured")
+			}
+			kid, _ := token.Header["kid"].(string)
+			return rsaPublicKeyForKid(cfg.JWKSURL, kid)
+		default:
 			return nil, fmt.Errorf("unexpected signing method %s", token.Method.Alg())
 		}
-		return []byte(cfg.Secret), nil
 	})
 	if err != nil || !token.Valid {
 		return uuid.Nil, "", fmt.Errorf("invalid token: %w", err)

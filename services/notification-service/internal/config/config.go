@@ -80,6 +80,7 @@ type JWTConfig struct {
 	Secret   string `mapstructure:"secret"`
 	Issuer   string `mapstructure:"issuer"`
 	Audience string `mapstructure:"audience"`
+	JWKSURL  string `mapstructure:"jwks_url"` // S42: RS256 verification via JWKS; empty = HS256 only
 }
 
 type AppConfig struct {
@@ -174,6 +175,7 @@ func setDefaults() {
 	viper.SetDefault("app.env", "development")
 	viper.SetDefault("jwt.issuer", "auth-service")
 	viper.SetDefault("jwt.audience", "portfolio-api")
+	viper.SetDefault("jwt.jwks_url", "")
 	viper.SetDefault("swagger.admin_user", "admin")
 	// REMOVED: viper.SetDefault("swagger.admin_password", "swagger-secure-password-2026")
 	// Security: No default password - must be explicitly configured via SWAGGER_ADMIN_PASSWORD env var
@@ -196,6 +198,7 @@ func bindViperExplicitKeys() {
 	_ = viper.BindEnv("jwt.secret", "JWT_SECRET")
 	_ = viper.BindEnv("jwt.issuer", "JWT_ISSUER")
 	_ = viper.BindEnv("jwt.audience", "JWT_AUDIENCE")
+	_ = viper.BindEnv("jwt.jwks_url", "JWKS_URL")
 	_ = viper.BindEnv("DATABASE_URL")
 	_ = viper.BindEnv("DB_HOST")
 	_ = viper.BindEnv("DB_PORT")
@@ -251,6 +254,9 @@ func bindEnvOverrides(cfg *Config) {
 	}
 	if audience := viper.GetString("JWT_AUDIENCE"); audience != "" {
 		cfg.JWT.Audience = audience
+	}
+	if jwks := viper.GetString("JWKS_URL"); jwks != "" {
+		cfg.JWT.JWKSURL = jwks
 	}
 	if dbURL := viper.GetString("DATABASE_URL"); dbURL != "" {
 		cfg.Database.DatabaseURL = dbURL

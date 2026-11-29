@@ -21,6 +21,7 @@ using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.IdentityModel.Tokens;
 using Portfolio.Resilience.Extensions;
 using Portfolio.Resilience.HttpClient;
+using System.Security.Cryptography;
 using System.Text;
 
 
@@ -109,6 +110,38 @@ if (jwtKey.Length < 32)
 var jwtIssuer = Environment.GetEnvironmentVariable("JWT_ISSUER") ?? builder.Configuration["Jwt:Issuer"] ?? "auth-service";
 var jwtAudience = Environment.GetEnvironmentVariable("JWT_AUDIENCE") ?? builder.Configuration["Jwt:Audience"] ?? "portfolio-api";
 
+// S42/M-07: asymmetric JWT via JWKS (RS256/ES256) with HS256 fallback.
+var jwksUrl = Environment.GetEnvironmentVariable("JWKS_URL") ?? builder.Configuration["Jwt:JwksUrl"];
+var signingKeys = new List<Microsoft.IdentityModel.Tokens.SecurityKey>
+{
+    new SymmetricSecurityKey(Encoding.UTF8.GetBytes(jwtKey)),
+};
+if (!string.IsNullOrWhiteSpace(jwksUrl))
+{
+    try
+    {
+        using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
+        var jwksJson = await http.GetStringAsync(jwksUrl);
+        using var doc = System.Text.Json.JsonDocument.Parse(jwksJson);
+        foreach (var k in doc.RootElement.GetProperty("keys").EnumerateArray())
+        {
+            if (k.GetProperty("kty").GetString() != "RSA") continue;
+            var n = Base64UrlEncoder.DecodeBytes(k.GetProperty("n").GetString()!);
+            var e = Base64UrlEncoder.DecodeBytes(k.GetProperty("e").GetString()!);
+            var rsa = RSA.Create();
+            rsa.ImportParameters(new RSAParameters { Modulus = n, Exponent = e });
+            signingKeys.Insert(0, new RsaSecurityKey(rsa)
+            {
+                KeyId = k.TryGetProperty("kid", out var kid) ? kid.GetString() : null,
+            });
+        }
+    }
+    catch (Exception ex)
+    {
+        Console.WriteLine($"JWKS fetch failed ({jwksUrl}): {ex.Message} — HS256 fallback only.");
+    }
+}
+
 builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
     .AddJwtBearer(options =>
     {
@@ -120,7 +153,7 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
             ValidateIssuerSigningKey = true,
             ValidIssuer = jwtIssuer,
             ValidAudience = jwtAudience,
-            IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(jwtKey)),
+            IssuerSigningKeys = signingKeys,
             ClockSkew = TimeSpan.Zero
         };
     });

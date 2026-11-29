@@ -32,6 +32,8 @@ services:
         value: portfolio-api
       - key: JWT_EXPIRY_MINUTES
         value: 360
+      - key: JWT_RSA_PRIVATE_KEY
+        sync: false           # PEM private key for RS256 signing + JWKS (S42); unset = HS256 only
       - key: ADMIN_MASTER_KEY
         sync: false
       - key: ADMIN_KEY_REQUIRE_FOR_REGISTRATION
@@ -75,6 +77,35 @@ services:
         value: "false"
 
   - type: web
+    name: blog-service
+    runtime: docker
+    repo: https://github.com/sancy1/alexander-portfolio-v2
+    branch: main
+    dockerfilePath: ./services/blog-service/Dockerfile
+    dockerContext: ./services/blog-service
+    envVars:
+      - key: ASPNETCORE_ENVIRONMENT
+        value: Production
+      - key: DATABASE_URL
+        sync: false
+      - key: JWT_SECRET
+        sync: false           # HS256 fallback during JWKS migration
+      - key: JWKS_URL
+        value: https://alexander-portfolio-authservice.onrender.com/.well-known/jwks.json
+      - key: JWT_ISSUER
+        value: auth-service
+      - key: JWT_AUDIENCE
+        value: portfolio-api
+      - key: INTER_SERVICE_API_KEY
+        sync: false
+      - key: REDIS_HOST
+        sync: false
+      - key: REDIS_PASSWORD
+        sync: false
+      - key: ENABLE_SWAGGER
+        value: "false"
+
+  - type: web
     name: ai-studio
     runtime: docker
     repo: https://github.com/sancy1/alexander-portfolio-v2
@@ -86,6 +117,31 @@ services:
         sync: false
       - key: JWT_SECRET
         sync: false           # must match auth-service JWT_SECRET
+      - key: JWKS_URL
+        value: https://alexander-portfolio-authservice.onrender.com/.well-known/jwks.json
+      - key: INTER_SERVICE_API_KEY
+        sync: false
+      - key: BLOG_SERVICE_URL
+        sync: false
+      - key: RISK_SERVICE_URL
+        sync: false
+      - key: OPENAI_API_KEY
+        sync: false
+      - key: ANTHROPIC_API_KEY
+        sync: false
+
+  # S45: background workers as separate Render services (v2.1 X-15)
+  - type: worker
+    name: ai-studio-workers
+    runtime: docker
+    repo: https://github.com/sancy1/alexander-portfolio-v2
+    branch: main
+    dockerfilePath: ./services/ai-studio/Dockerfile
+    dockerContext: ./services/ai-studio
+    dockerCommand: python -m workers.run_all
+    envVars:
+      - key: DATABASE_URL
+        sync: false
       - key: INTER_SERVICE_API_KEY
         sync: false
       - key: BLOG_SERVICE_URL

@@ -1,0 +1,79 @@
+name: Deploy to Oracle Cloud
+
+# Builds all service images, pushes to OCIR, then deploys on the Oracle VM
+# via SSH + docker compose. Requires GitHub secrets (see deploy/oracle/README.md).
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'services/**'
+      - 'api-gateway/**'
+      - 'deploy/oracle/**'
+      - '.github/workflows/deploy-oracle.yml'
+  workflow_dispatch:
+
+env:
+  OCIR_REGION: ${{ secrets.OCIR_REGION }}          # e.g. axl1
+  OCIR_TENANCY: ${{ secrets.OCIR_TENANCY }}        # e.g. axl1
+  OCIR_NAMESPACE: ${{ secrets.OCIR_NAMESPACE }}    # e.g. axl1
+  IMAGE_TAG: ${{ github.sha }}
+
+jobs:
+  build-and-push:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: api-gateway
+            context: api-gateway
+          - name: auth-service
+            context: services/auth-service
+          - name: notification-service
+            context: services/notification-service
+          - name: ai-studio
+            context: services/ai-studio
+          - name: risk-service
+            context: services/risk-service
+          - name: blog-service
+            context: services/blog-service
+          - name: landing-page-service
+            context: services/landing-page-service
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Log in to OCIR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.OCIR_REGION }}.ocir.${{ env.OCIR_REGION }}.oraclecloud.com
+          username: ${{ secrets.OCIR_USERNAME }}/${{ env.OCIR_TENANCY }}/${{ env.OCIR_NAMESPACE }}
+          password: ${{ secrets.OCIR_AUTH_TOKEN }}
+
+      - name: Build and push ${{ matrix.name }}
+        run: |
+          IMAGE=${{ env.OCIR_REGION }}.ocir.${{ env.OCIR_REGION }}.oraclecloud.com/${{ env.OCIR_TENANCY }}/${{ env.OCIR_NAMESPACE }}/${{ matrix.name }}:${{ env.IMAGE_TAG }}
+          IMAGE_LATEST=${{ env.OCIR_REGION }}.ocir.${{ env.OCIR_REGION }}.oraclecloud.com/${{ env.OCIR_TENANCY }}/${{ env.OCIR_NAMESPACE }}/${{ matrix.name }}:latest
+          docker build -t $IMAGE -t $IMAGE_LATEST -f ${{ matrix.context }}/Dockerfile ${{ matrix.context }}
+          docker push $IMAGE
+          docker push $IMAGE_LATEST
+
+  deploy:
+    needs: build-and-push
+    runs-on: ubuntu-latest
+    steps:
+      - name: Deploy on Oracle VM
+        uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ secrets.ORACLE_VM_HOST }}
+          username: ${{ secrets.ORACLE_VM_USER }}
+          key: ${{ secrets.ORACLE_VM_SSH_KEY }}
+          script: |
+            set -e
+            cd ~/alexander-portfolio-v2
+            git pull origin main
+            export OCIR_PREFIX=${{ env.OCIR_REGION }}.ocir.${{ env.OCIR_REGION }}.oraclecloud.com/${{ env.OCIR_TENANCY }}/${{ env.OCIR_NAMESPACE }}
+            export IMAGE_TAG=${{ env.IMAGE_TAG }}
+            docker login ${{ env.OCIR_REGION }}.ocir.${{ env.OCIR_REGION }}.oraclecloud.com -u ${{ secrets.OCIR_USERNAME }}/${{ env.OCIR_TENANCY }}/${{ env.OCIR_NAMESPACE }} -p ${{ secrets.OCIR_AUTH_TOKEN }}
+            docker compose -f deploy/oracle/docker-compose.yml --env-file deploy/oracle/env-files/shared.env pull
+            docker compose -f deploy/oracle/docker-compose.yml --env-file deploy/oracle/env-files/shared.env up -d
+            docker image prune -f

@@ -1,0 +1,117 @@
+# Portfolio platform — Oracle Cloud VM deployment (docker compose)
+# All backend services, one VM, internal bridge network, per-service ports.
+# Images are built by CI and pushed to OCIR; `build:` is kept as fallback
+# so the same file works for local `docker compose up --build`.
+#
+# Usage on the VM:
+#   cp deploy/oracle/env-files/*.env.example deploy/oracle/env-files/*.env   # fill secrets
+#   docker compose -f deploy/oracle/docker-compose.yml --env-file deploy/oracle/env-files/shared.env up -d
+
+name: portfolio
+
+networks:
+  portfolio:
+    driver: bridge
+
+services:
+  api-gateway:
+    image: ${OCIR_PREFIX:-localhost}/portfolio/api-gateway:${IMAGE_TAG:-latest}
+    build:
+      context: ../../api-gateway
+      dockerfile: Dockerfile
+    container_name: portfolio-api-gateway
+    ports:
+      - "80:80"
+    environment:
+      - AUTH_SERVICE_HOST=auth-service
+      - NOTIFICATION_SERVICE_HOST=notification-service
+      - BLOG_SERVICE_HOST=blog-service
+      - RISK_SERVICE_HOST=risk-service
+      - AI_STUDIO_HOST=ai-studio
+      - LANDING_SERVICE_HOST=landing-page-service
+      - GATEWAY_SECRET=${GATEWAY_SECRET}
+    depends_on:
+      - auth-service
+      - notification-service
+    networks: [portfolio]
+    restart: unless-stopped
+
+  auth-service:
+    image: ${OCIR_PREFIX:-localhost}/portfolio/auth-service:${IMAGE_TAG:-latest}
+    build:
+      context: ../../services/auth-service
+      dockerfile: Dockerfile
+    container_name: portfolio-auth-service
+    env_file:
+      - env-files/auth-service.env
+    ports:
+      - "8080:8080"
+    networks: [portfolio]
+    restart: unless-stopped
+
+  notification-service:
+    image: ${OCIR_PREFIX:-localhost}/portfolio/notification-service:${IMAGE_TAG:-latest}
+    build:
+      context: ../../services/notification-service
+      dockerfile: Dockerfile
+    container_name: portfolio-notification-service
+    env_file:
+      - env-files/notification-service.env
+    ports:
+      - "8081:8080"
+    networks: [portfolio]
+    depends_on:
+      - auth-service
+    restart: unless-stopped
+
+  ai-studio:
+    image: ${OCIR_PREFIX:-localhost}/portfolio/ai-studio:${IMAGE_TAG:-latest}
+    build:
+      context: ../../services/ai-studio
+      dockerfile: Dockerfile
+    container_name: portfolio-ai-studio
+    env_file:
+      - env-files/ai-studio.env
+    ports:
+      - "5291:5291"
+    networks: [portfolio]
+    restart: unless-stopped
+
+  risk-service:
+    image: ${OCIR_PREFIX:-localhost}/portfolio/risk-service:${IMAGE_TAG:-latest}
+    build:
+      context: ../../services/risk-service
+      dockerfile: Dockerfile
+    container_name: portfolio-risk-service
+    env_file:
+      - env-files/risk-service.env
+    ports:
+      - "5292:5292"
+    networks: [portfolio]
+    restart: unless-stopped
+
+  blog-service:
+    image: ${OCIR_PREFIX:-localhost}/portfolio/blog-service:${IMAGE_TAG:-latest}
+    build:
+      context: ../../services/blog-service
+      dockerfile: Dockerfile
+    container_name: portfolio-blog-service
+    env_file:
+      - env-files/blog-service.env
+    ports:
+      - "5293:5293"
+    networks: [portfolio]
+    restart: unless-stopped
+
+  landing-page-service:
+    image: ${OCIR_PREFIX:-localhost}/portfolio/landing-page-service:${IMAGE_TAG:-latest}
+    build:
+      context: ../../services/landing-page-service
+      dockerfile: Dockerfile
+    container_name: portfolio-landing-page-service
+    env_file:
+      - env-files/landing-page-service.env
+    ports:
+      - "5294:5294"
+    networks: [portfolio]
+    restart: unless-stopped

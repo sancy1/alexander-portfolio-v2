@@ -41,6 +41,7 @@ class JobView:
     title: str | None
     blog_post_id: uuid.UUID | None
     blog_status: str | None
+    duplicate_warning: dict | None
     created_at: datetime
     finished_at: datetime | None
 
@@ -61,6 +62,7 @@ def _row_to_view(r) -> JobView:
         title=r.get("title"),
         blog_post_id=r.get("blog_post_id"),
         blog_status=r.get("blog_status"),
+        duplicate_warning=r.get("duplicate_warning"),
         created_at=r["created_at"],
         finished_at=r["finished_at"],
     )
@@ -69,7 +71,7 @@ def _row_to_view(r) -> JobView:
 _JOB_COLS = """
     id, status, prompt, role, result_text, error_code, error_message,
     provider, model, prompt_tokens, completion_tokens, title, blog_post_id,
-    blog_status, created_at, finished_at
+    blog_status, duplicate_warning, created_at, finished_at
 """
 
 
@@ -350,6 +352,11 @@ class JobService:
                 custom_service=CustomProviderService(self._session),
                 include_admin_models=(job.get("user_type") == "admin"),
             )
+            # S32: semantic duplicate check before generation (review signal only).
+            await self._duplicate_check(
+                job["id"], job["prompt"], job["prompt"], stage="pre_generation"
+            )
+
             completion, entry = await router.generate(
                 job["prompt"],
                 role=job["role"],
@@ -418,6 +425,28 @@ class JobService:
             )
             await self._session.commit()
 
+    async def _duplicate_check(
+        self, job_id: uuid.UUID, title: str, body_text: str, *, stage: str
+    ) -> None:
+        """Run the S32 duplicate review signal; never fails the job."""
+        try:
+            from app.application.content_index_service import ContentIndexService
+
+            report = await ContentIndexService(self._session).check_duplicates(title, body_text)
+            if report.checked:
+                await ContentIndexService(self._session).record_job_check(job_id, stage, report)
+                if report.is_duplicate:
+                    logger.info(
+                        "duplicate warning recorded",
+                        job_id=str(job_id),
+                        stage=stage,
+                        matches=len(report.matches),
+                    )
+        except Exception as exc:  # noqa: BLE001 — review signal must not break the pipeline
+            logger.warning(
+                "duplicate check failed", job_id=str(job_id), stage=stage, error=str(exc)
+            )
+
     # ---- S18: Blog handoff ----
 
     @staticmethod
@@ -433,9 +462,9 @@ class JobService:
     async def _seo_pass(self, job: dict, user_id: uuid.UUID, text_body: str) -> dict | None:
         """Generate SEO metadata (meta title/description, slug, tags); non-fatal."""
         try:
-            from app.application.prompt_service import PromptService
             from app.application.custom_provider_service import CustomProviderService
             from app.application.model_router import ModelRouter
+            from app.application.prompt_service import PromptService
             from app.core.config import get_settings
 
             title = self._derive_title(job["prompt"], text_body)
@@ -509,6 +538,8 @@ class JobService:
                     "model": job.get("model"),
                 },
             }
+            # S32: re-check against the index right before hand-off.
+            await self._duplicate_check(job_id, title, text_body, stage="pre_handoff")
             resp = await get_blog_client().create_draft(payload)
             post_id = resp.get("post_id") or resp.get("postId")
             await self._session.execute(

@@ -53,6 +53,16 @@ class Settings(BaseSettings):
     max_request_body_bytes: int = 1_048_576  # 1 MiB
     request_timeout_seconds: float = 30.0
 
+    # S32: content index + semantic duplicate detection
+    embedding_provider: str = "fake"  # "openai" | "fake" (fake = deterministic local vectors)
+    embedding_model: str = "text-embedding-3-small"
+    embedding_dimensions: int = 1536
+    blog_index_poll_seconds: float = 15.0
+    blog_index_reconcile_every: int = 40  # poll iterations between full re-index diffs
+    duplicate_cosine_threshold: float = 0.82  # 0..1, higher = stricter
+    duplicate_ngram_threshold: float = 0.6
+    duplicate_top_k: int = 5
+
 
 @lru_cache
 def get_settings() -> Settings:

@@ -3,6 +3,7 @@
 Mirrors Portfolio.Resilience behaviour: tenacity retry+jitter, pybreaker
 circuit breaker, timeout budgets, X-Api-Key + X-Correlation-Id headers.
 """
+
 from __future__ import annotations
 
 import uuid
@@ -56,9 +57,7 @@ class BlogClient:
     )
     async def _request(self, method: str, path: str, **kwargs) -> httpx.Response:
         try:
-            response = await self._breaker.call(
-                self._client.request, method, path, **kwargs
-            )
+            response = await self._breaker.call(self._client.request, method, path, **kwargs)
         except pybreaker.CircuitBreakerError as exc:
             raise BlogServiceUnavailable("blog-service circuit open") from exc
         except httpx.TransportError as exc:
@@ -74,21 +73,56 @@ class BlogClient:
     async def get_content(self, post_id: str, user_id: str | None = None) -> dict[str, Any]:
         """GET /internal/v1/content/{postId}?user_id= â€” published or own drafts."""
         params = {"user_id": user_id} if user_id else None
-        r = await self._request("GET", f"/internal/v1/content/{post_id}", params=params,
-                                headers=self._headers())
+        r = await self._request(
+            "GET", f"/internal/v1/content/{post_id}", params=params, headers=self._headers()
+        )
         return r.json()
 
     async def create_draft(self, payload: dict[str, Any]) -> dict[str, Any]:
         """POST /internal/v1/drafts â€” idempotent via job_id."""
-        r = await self._request("POST", "/internal/v1/drafts", json=payload,
-                                headers=self._headers())
+        r = await self._request(
+            "POST", "/internal/v1/drafts", json=payload, headers=self._headers()
+        )
         return r.json()
 
     async def get_post_status(self, post_id: str) -> dict[str, Any]:
         """GET /internal/v1/posts/{id}/status â€” reconciliation."""
-        r = await self._request("GET", f"/internal/v1/posts/{post_id}/status",
-                                headers=self._headers())
+        r = await self._request(
+            "GET", f"/internal/v1/posts/{post_id}/status", headers=self._headers()
+        )
         return r.json()
+
+    # ---- S32: outbox consumer + published index ----
+
+    async def get_outbox_pending(self, consumer: str, limit: int = 50) -> list[dict[str, Any]]:
+        """GET /api/v1/outbox/pending?consumer=X — unprocessed events for this consumer."""
+        r = await self._request(
+            "GET",
+            "/api/v1/outbox/pending",
+            params={"consumer": consumer, "limit": limit},
+            headers=self._headers(),
+        )
+        return r.json().get("messages", [])
+
+    async def ack_outbox(self, consumer: str, message_ids: list[str]) -> dict[str, Any]:
+        """POST /api/v1/outbox/ack — mark events processed for this consumer."""
+        r = await self._request(
+            "POST",
+            "/api/v1/outbox/ack",
+            json={"consumer": consumer, "messageIds": message_ids},
+            headers=self._headers(),
+        )
+        return r.json()
+
+    async def list_published_posts(self, limit: int = 500, offset: int = 0) -> list[dict[str, Any]]:
+        """GET /internal/v1/posts/published — paged id+updated_at listing."""
+        r = await self._request(
+            "GET",
+            "/internal/v1/posts/published",
+            params={"limit": limit, "offset": offset},
+            headers=self._headers(),
+        )
+        return r.json().get("posts", [])
 
     async def aclose(self) -> None:
         await self._client.aclose()

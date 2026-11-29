@@ -9,9 +9,9 @@ from contextlib import asynccontextmanager
 from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.api.v1.dependencies.auth import AuthUser
 from app.api.v1.routes import admin, automations, byok, custom_models, health, jobs, outbox, usage
 from app.api.v1.routes.admin import _require_admin as _admin_user
-from app.api.v1.dependencies.auth import AuthUser
 from app.core.config import get_settings
 from app.core.logging import configure_logging, get_logger
 from app.core.metrics import metrics
@@ -20,6 +20,7 @@ from app.core.ratelimit import RateLimitMiddleware
 from app.infrastructure.database import dispose_engine
 from workers import (
     automation_worker,
+    blog_index_worker,
     cleanup_worker,
     generation_worker,
     usage_reconciliation_worker,
@@ -42,6 +43,7 @@ async def lifespan(app: FastAPI):
             automation_worker,
             usage_reconciliation_worker,
             cleanup_worker,
+            blog_index_worker,
         ):
             tasks.append(asyncio.create_task(w.run(stop)))
         yield

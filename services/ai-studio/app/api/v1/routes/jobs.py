@@ -46,6 +46,7 @@ def _job_json(v: JobView) -> dict:
         "title": v.title,
         "blogPostId": str(v.blog_post_id) if v.blog_post_id else None,
         "blogStatus": v.blog_status,
+        "duplicateWarning": v.duplicate_warning,
         "createdAt": v.created_at.isoformat() if v.created_at else None,
         "finishedAt": v.finished_at.isoformat() if v.finished_at else None,
     }

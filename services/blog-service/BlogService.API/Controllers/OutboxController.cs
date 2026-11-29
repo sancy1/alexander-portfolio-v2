@@ -74,7 +74,8 @@ public sealed class OutboxController : ControllerBase
         return !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("INTER_SERVICE_API_KEY_NOTIFICATION"))
             || !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("INTER_SERVICE_API_KEY_AUTH"))
             || !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("INTER_SERVICE_API_KEY_BLOG"))
-            || !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("INTER_SERVICE_API_KEY_LANDING"));
+            || !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("INTER_SERVICE_API_KEY_LANDING"))
+            || !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("INTER_SERVICE_API_KEY_AI"));
     }
 
     private static bool FixedTimeEquals(string a, string b)
@@ -95,7 +96,8 @@ public sealed class OutboxController : ControllerBase
     /// </summary>
     private static readonly HashSet<string> AllowedConsumers = new(StringComparer.Ordinal)
     {
-        "notification-service"
+        "notification-service",
+        "ai-studio"
     };
 
     private const int MaxAckBatchSize = 500;

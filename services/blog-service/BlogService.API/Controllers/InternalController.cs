@@ -273,6 +273,43 @@ public sealed class InternalController : ControllerBase
         return Ok(new { post_id = post.Id, status = post.Status, slug = post.Slug, updated_at = post.UpdatedAt });
     }
 
+    /// <summary>
+    /// GET /internal/v1/posts/published?limit=&amp;offset= — paged list of published
+    /// post ids + updated_at for downstream index reconciliation (S32 ai-studio).
+    /// </summary>
+    [HttpGet("posts/published")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    public async Task<IActionResult> ListPublished(
+        [FromQuery] int limit = 100,
+        [FromQuery] int offset = 0,
+        CancellationToken ct = default)
+    {
+        if (AuthenticateCaller() is null)
+        {
+            return Unauthorized(new { error = "Invalid or missing API key" });
+        }
+
+        limit = Math.Clamp(limit, 1, 500);
+        offset = Math.Max(offset, 0);
+
+        var rows = await _db.Posts.AsNoTracking()
+            .Where(p => p.Status == PostStatus.Published && !p.IsDeleted)
+            .OrderBy(p => p.Id)
+            .Skip(offset)
+            .Take(limit)
+            .Select(p => new { p.Id, p.UpdatedAt })
+            .ToListAsync(ct);
+
+        return Ok(new
+        {
+            posts = rows.Select(r => new { post_id = r.Id, updated_at = r.UpdatedAt }),
+            count = rows.Count,
+            offset,
+            limit
+        });
+    }
+
     // ---- helpers ----
 
     private static object ToContent(Post p) => new

@@ -122,6 +122,9 @@ class JobService:
             .one()
         )
         await self._session.commit()
+        from app.core.metrics import metrics
+
+        metrics.incr("jobs_enqueued")
         await self.emit_event(row["id"], "queued", {"role": role})
         return _row_to_view(row)
 
@@ -383,6 +386,11 @@ class JobService:
                 },
             )
             await self._session.commit()
+            from app.core.metrics import metrics
+
+            metrics.incr("jobs_succeeded")
+            metrics.incr("tokens_prompt", completion.prompt_tokens)
+            metrics.incr("tokens_completion", completion.completion_tokens)
             await self._emit_completed(
                 job_id, user_id, entry.provider_name, entry.model_name, completion
             )
@@ -515,6 +523,9 @@ class JobService:
             )
             await self.emit_event(job_id, "blog_draft_created", {"postId": post_id})
             await self._session.commit()
+            from app.core.metrics import metrics
+
+            metrics.incr("blog_handoffs_ok")
         except Exception as exc:  # handoff failure must not fail the job
             logger.warning("blog handoff failed", job_id=str(job_id), error=str(exc))
             await self._session.execute(
@@ -525,6 +536,9 @@ class JobService:
             )
             await self.emit_event(job_id, "handoff_failed", {"error": str(exc)[:200]})
             await self._session.commit()
+            from app.core.metrics import metrics
+
+            metrics.incr("blog_handoffs_failed")
 
     async def reconcile_handoffs(self, limit: int = 10) -> int:
         """Retry Blog draft creation for succeeded jobs missing a post (idempotent)."""

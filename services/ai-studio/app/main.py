@@ -12,7 +12,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.api.v1.routes import admin, automations, byok, custom_models, health, jobs, outbox, usage
 from app.core.config import get_settings
 from app.core.logging import configure_logging, get_logger
+from app.core.metrics import metrics
 from app.core.middleware import CorrelationMiddleware
+from app.core.ratelimit import RateLimitMiddleware
 from app.infrastructure.database import dispose_engine
 from workers import (
     automation_worker,
@@ -58,6 +60,7 @@ app = FastAPI(
 )
 
 app.add_middleware(CorrelationMiddleware)
+app.add_middleware(RateLimitMiddleware)
 
 # CORS origins from env (comma-separated), secure default: none.
 _cors = os.environ.get("CORS_ALLOWED_ORIGINS", "")
@@ -78,6 +81,12 @@ app.include_router(usage.router)
 app.include_router(jobs.router)
 app.include_router(automations.router)
 app.include_router(admin.router)
+
+
+@app.get("/api/v1/ai/metrics")
+async def ai_metrics():
+    """Process-local metrics snapshot (S19 observability)."""
+    return metrics.snapshot()
 
 
 @app.get("/openapi/v1.json", include_in_schema=False)

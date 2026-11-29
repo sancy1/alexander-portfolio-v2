@@ -1,10 +1,13 @@
 """Structured logging via structlog (S03)."""
+
 from __future__ import annotations
 
 import logging
 import sys
 
 import structlog
+
+from app.core.redaction import redact_secrets
 
 
 def configure_logging(level: str = "info") -> None:
@@ -18,6 +21,7 @@ def configure_logging(level: str = "info") -> None:
             structlog.contextvars.merge_contextvars,
             structlog.processors.add_log_level,
             structlog.processors.TimeStamper(fmt="iso"),
+            redact_secrets,
             structlog.processors.StackInfoRenderer(),
             structlog.processors.format_exc_info,
             structlog.processors.JSONRenderer(),

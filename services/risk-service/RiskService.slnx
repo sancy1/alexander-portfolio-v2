@@ -1,0 +1,8 @@
+<Solution>
+  <Project Path="RiskService.API/RiskService.API.csproj" />
+  <Project Path="RiskService.Application/RiskService.Application.csproj" />
+  <Project Path="RiskService.Domain/RiskService.Domain.csproj" />
+  <Project Path="RiskService.Infrastructure/RiskService.Infrastructure.csproj" />
+  <Project Path="RiskService.IntegrationTests/RiskService.IntegrationTests.csproj" />
+  <Project Path="RiskService.Tests/RiskService.Tests.csproj" />
+</Solution>

@@ -1,0 +1,79 @@
+"""AI Studio - FastAPI application entrypoint (S03)."""
+
+from __future__ import annotations
+
+import asyncio
+import os
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+
+from app.api.v1.routes import health, outbox
+from app.core.config import get_settings
+from app.core.logging import configure_logging, get_logger
+from app.core.middleware import CorrelationMiddleware
+from app.infrastructure.database import dispose_engine
+from workers import (
+    automation_worker,
+    cleanup_worker,
+    generation_worker,
+    usage_reconciliation_worker,
+)
+
+settings = get_settings()
+configure_logging(settings.log_level)
+logger = get_logger("ai-studio")
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    logger.info("ai-studio starting", port=settings.port)
+    # Worker skeletons start as no-op loops; real work lands in S15+.
+    stop = asyncio.Event()
+    tasks = []
+    try:
+        for w in (
+            generation_worker,
+            automation_worker,
+            usage_reconciliation_worker,
+            cleanup_worker,
+        ):
+            tasks.append(asyncio.create_task(w.run(stop)))
+        yield
+    finally:
+        stop.set()
+        for t in tasks:
+            t.cancel()
+        await dispose_engine()
+        logger.info("ai-studio stopped")
+
+
+app = FastAPI(
+    title="AI Studio API",
+    version="0.1.0",
+    docs_url=None,
+    redoc_url=None,
+    lifespan=lifespan,
+)
+
+app.add_middleware(CorrelationMiddleware)
+
+# CORS origins from env (comma-separated), secure default: none.
+_cors = os.environ.get("CORS_ALLOWED_ORIGINS", "")
+if _cors:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=[o.strip() for o in _cors.split(",") if o.strip()],
+        allow_credentials=True,
+        allow_methods=["GET", "POST", "PUT", "DELETE", "PATCH"],
+        allow_headers=["Authorization", "Content-Type", "X-Correlation-Id", "X-Api-Key"],
+    )
+
+app.include_router(health.router)
+app.include_router(outbox.router)
+
+
+@app.get("/openapi/v1.json", include_in_schema=False)
+async def openapi_v1():
+    return app.openapi()

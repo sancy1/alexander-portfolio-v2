@@ -1,0 +1,53 @@
+"""AI Studio core configuration — pydantic-settings (S03)."""
+from functools import lru_cache
+
+from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    """Environment-driven settings. Secrets come from env only — never defaults."""
+
+    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+
+    # Service
+    service_name: str = "ai-studio"
+    port: int = 5291
+    log_level: str = "info"
+
+    # Database (ai_studio role on shared Neon)
+    database_url: str = Field(..., description="PostgreSQL DSN for the ai_studio schema role")
+    db_pool_size: int = 10
+    db_max_overflow: int = 5
+
+    # JWT (HS256, mirrors auth-service JwtGenerator / notification jwt.go)
+    jwt_secret: str = Field(..., min_length=32)
+    jwt_issuer: str = "auth-service"
+    jwt_audience: str = "portfolio-api"
+
+    # Inter-service auth (shared key MVP — per-pair keys deferred, D6)
+    inter_service_api_key: str = ""
+
+    # Redis
+    redis_host: str = ""
+    redis_port: int = 6379
+    redis_password: str = ""
+    redis_user: str = "default"
+    redis_db: int = 0
+
+    # Downstream services
+    blog_service_url: str = "http://localhost:5290"
+    risk_service_url: str = "http://localhost:5292"
+
+    # LLM providers (empty = provider disabled; fakes used in tests)
+    openai_api_key: str = ""
+    anthropic_api_key: str = ""
+
+    # Limits
+    max_request_body_bytes: int = 1_048_576  # 1 MiB
+    request_timeout_seconds: float = 30.0
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()  # type: ignore[call-arg]

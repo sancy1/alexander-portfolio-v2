@@ -52,3 +52,47 @@ services:
         sync: false
       - key: GITHUB_CLIENT_SECRET
         sync: false
+
+  - type: web
+    name: risk-service
+    runtime: docker
+    repo: https://github.com/sancy1/alexander-portfolio-v2
+    branch: main
+    dockerfilePath: ./services/risk-service/Dockerfile
+    dockerContext: ./services/risk-service
+    envVars:
+      - key: ASPNETCORE_ENVIRONMENT
+        value: Production
+      - key: DATABASE_URL
+        sync: false
+      - key: INTER_SERVICE_API_KEY
+        sync: false
+      - key: REDIS_HOST
+        sync: false
+      - key: REDIS_PASSWORD
+        sync: false
+      - key: ENABLE_SWAGGER
+        value: "false"
+
+  - type: web
+    name: ai-studio
+    runtime: docker
+    repo: https://github.com/sancy1/alexander-portfolio-v2
+    branch: main
+    dockerfilePath: ./services/ai-studio/Dockerfile
+    dockerContext: ./services/ai-studio
+    envVars:
+      - key: DATABASE_URL
+        sync: false
+      - key: JWT_SECRET
+        sync: false           # must match auth-service JWT_SECRET
+      - key: INTER_SERVICE_API_KEY
+        sync: false
+      - key: BLOG_SERVICE_URL
+        sync: false
+      - key: RISK_SERVICE_URL
+        sync: false
+      - key: OPENAI_API_KEY
+        sync: false
+      - key: ANTHROPIC_API_KEY
+        sync: false

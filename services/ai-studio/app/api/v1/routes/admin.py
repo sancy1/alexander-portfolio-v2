@@ -245,7 +245,7 @@ async def delete_model(
 
 # ---------- prompts (S17) ----------
 
-from app.application.prompt_service import PromptError, PromptService  # noqa: E402
+from app.application.prompt_service import PromptError, PromptService
 
 
 def _prompts(session: AsyncSession = Depends(get_session)) -> PromptService:
@@ -279,3 +279,72 @@ async def create_prompt_version(
             status_code=exc.status, detail={"code": exc.code, "message": str(exc)}
         ) from exc
     return {"name": name, "version": version}
+
+
+# ---------- platform usage / health (S42) ----------
+
+
+@router.get("/usage")
+async def admin_usage(
+    days: int = Query(default=30, ge=1, le=365),
+    _admin: AuthUser = Depends(_require_admin),
+    session: AsyncSession = Depends(get_session),
+):
+    """Per-user usage/cost + job error rates + provider health (S42)."""
+    from sqlalchemy import text as sql_text
+
+    per_user = (
+        await session.execute(
+            sql_text(
+                """
+                SELECT user_id,
+                       count(*) AS requests,
+                       sum(total_tokens) AS tokens,
+                       sum(cost_usd) AS cost_usd
+                FROM ai_studio.usage_ledger
+                WHERE created_at >= now() - (:days || ' days')::interval
+                GROUP BY user_id
+                ORDER BY cost_usd DESC NULLS LAST
+                LIMIT 100
+                """
+            ),
+            {"days": days},
+        )
+    ).mappings().all()
+
+    job_stats = (
+        await session.execute(
+            sql_text(
+                """
+                SELECT status, count(*) AS n
+                FROM ai_studio.generation_jobs
+                WHERE created_at >= now() - (:days || ' days')::interval
+                GROUP BY status
+                """
+            ),
+            {"days": days},
+        )
+    ).mappings().all()
+
+    provider_health = (
+        await session.execute(
+            sql_text(
+                """
+                SELECT p.name AS provider, h.event_type, count(*) AS n,
+                       avg(h.latency_ms) AS avg_latency_ms
+                FROM ai_studio.provider_health_events h
+                JOIN ai_studio.ai_providers p ON p.id = h.provider_id
+                WHERE h.created_at >= now() - interval '24 hours'
+                GROUP BY p.name, h.event_type
+                ORDER BY p.name, h.event_type
+                """
+            )
+        )
+    ).mappings().all()
+
+    return {
+        "windowDays": days,
+        "perUser": [dict(r) for r in per_user],
+        "jobStats": [dict(r) for r in job_stats],
+        "providerHealth24h": [dict(r) for r in provider_health],
+    }

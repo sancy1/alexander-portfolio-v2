@@ -12,12 +12,12 @@ os.environ["DATABASE_URL"] = "postgresql+asyncpg://u:p@localhost/db"
 os.environ["JWT_SECRET"] = "test-secret-key-that-is-at-least-32-chars-long!!"
 os.environ["INTER_SERVICE_API_KEY"] = "test-api-key"
 
-from app.application.scoring_service import (  # noqa: E402
+from app.application.scoring_service import (
     ScoringService,
     StyleProfileService,
     score_content,
 )
-from app.application.user_settings_service import (  # noqa: E402
+from app.application.user_settings_service import (
     UserSettingsError,
     UserSettingsService,
 )

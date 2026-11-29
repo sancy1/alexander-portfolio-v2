@@ -11,7 +11,7 @@ os.environ["DATABASE_URL"] = "postgresql+asyncpg://u:p@localhost/db"
 os.environ["JWT_SECRET"] = "test-secret-key-that-is-at-least-32-chars-long!!"
 os.environ["INTER_SERVICE_API_KEY"] = "test-api-key"
 
-from app.application.job_service import JobService  # noqa: E402
+from app.application.job_service import JobService
 
 
 def _session(first_row=None, all_rows=None):

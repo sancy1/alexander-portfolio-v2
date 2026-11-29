@@ -16,10 +16,20 @@ namespace AuthService.Infrastructure.Security;
 public class JwtGenerator : IJwtGenerator
 {
     private readonly JwtSettings _jwtSettings;
+    private readonly RsaJwtKeyProvider? _rsaKeys;
 
-    public JwtGenerator(IOptions<JwtSettings> jwtSettings)
+    public JwtGenerator(IOptions<JwtSettings> jwtSettings, RsaJwtKeyProvider? rsaKeys = null)
     {
         _jwtSettings = jwtSettings.Value;
+        _rsaKeys = rsaKeys;
+    }
+
+    /// <summary>RS256 when the RSA key is configured, else HS256 fallback (S42).</summary>
+    private SigningCredentials GetCredentials()
+    {
+        if (_rsaKeys?.SigningCredentials is { } rsa) return rsa;
+        var key = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(_jwtSettings.Secret));
+        return new SigningCredentials(key, SecurityAlgorithms.HmacSha256);
     }
 
     public string GenerateAdminToken(Admin admin)
@@ -53,8 +63,7 @@ public class JwtGenerator : IJwtGenerator
 
     private string GenerateToken(IEnumerable<Claim> claims)
     {
-        var key = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(_jwtSettings.Secret));
-        var credentials = new SigningCredentials(key, SecurityAlgorithms.HmacSha256);
+        var credentials = GetCredentials();
 
         var token = new JwtSecurityToken(
             issuer: _jwtSettings.Issuer,
@@ -76,8 +85,7 @@ public class JwtGenerator : IJwtGenerator
             new Claim("purpose", "registration")
         };
 
-        var key = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(_jwtSettings.Secret));
-        var credentials = new SigningCredentials(key, SecurityAlgorithms.HmacSha256);
+        var credentials = GetCredentials();
 
         var token = new JwtSecurityToken(
             issuer: _jwtSettings.Issuer,
@@ -99,13 +107,14 @@ public class JwtGenerator : IJwtGenerator
 
         try
         {
-            var key = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(_jwtSettings.Secret));
             var handler = new JwtSecurityTokenHandler();
 
             var validationParameters = new TokenValidationParameters
             {
                 ValidateIssuerSigningKey = true,
-                IssuerSigningKey = key,
+                IssuerSigningKeys = _rsaKeys?.PublicKey is { } rsaPub
+                    ? new SecurityKey[] { rsaPub, new SymmetricSecurityKey(Encoding.UTF8.GetBytes(_jwtSettings.Secret)) }
+                    : new SecurityKey[] { new SymmetricSecurityKey(Encoding.UTF8.GetBytes(_jwtSettings.Secret)) },
                 ValidateIssuer = true,
                 ValidIssuer = _jwtSettings.Issuer,
                 ValidateAudience = true,

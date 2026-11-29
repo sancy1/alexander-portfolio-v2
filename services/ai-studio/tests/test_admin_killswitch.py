@@ -10,7 +10,7 @@ os.environ["DATABASE_URL"] = "postgresql+asyncpg://u:p@localhost/db"
 os.environ["JWT_SECRET"] = "test-secret-key-that-is-at-least-32-chars-long!!"
 os.environ["INTER_SERVICE_API_KEY"] = "test-api-key"
 
-from app.application.model_router import AllModelsRateLimitedError, ModelRouter  # noqa: E402
+from app.application.model_router import AllModelsRateLimitedError, ModelRouter
 
 
 def _session(setting_value, model_rows=None):

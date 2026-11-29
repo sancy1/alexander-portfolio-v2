@@ -12,13 +12,13 @@ os.environ["DATABASE_URL"] = "postgresql+asyncpg://u:p@localhost/db"
 os.environ["JWT_SECRET"] = "test-secret-key-that-is-at-least-32-chars-long!!"
 os.environ["INTER_SERVICE_API_KEY"] = "test-api-key"
 
-from app.application.assistant_service import (  # noqa: E402
+from app.application.assistant_service import (
     ACTIONS,
     AssistantError,
     AssistantService,
     list_actions,
 )
-from app.application.prompt_library_service import (  # noqa: E402
+from app.application.prompt_library_service import (
     PromptLibraryError,
     PromptLibraryService,
 )

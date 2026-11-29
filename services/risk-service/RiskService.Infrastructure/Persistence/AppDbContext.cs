@@ -1,4 +1,4 @@
-// filepath: RiskService.Infrastructure/Persistence/AppDbContext.cs
+ï»¿// filepath: RiskService.Infrastructure/Persistence/AppDbContext.cs
 // Purpose: DbContext for risk-service. Schema-isolated to "risk" (platform decision D1).
 
 using System.Reflection;
@@ -17,11 +17,13 @@ public class AppDbContext : DbContext
     public DbSet<OutboxMessage> OutboxMessages => Set<OutboxMessage>();
     public DbSet<OutboxMessageConsumer> OutboxMessageConsumers => Set<OutboxMessageConsumer>();
 
-    // Risk domain stubs (S03 skeleton — full schema lands in S06)
+    // Risk domain stubs (S03 skeleton ï¿½ full schema lands in S06)
     public DbSet<RiskEvent> RiskEvents => Set<RiskEvent>();
     public DbSet<RiskDecision> RiskDecisions => Set<RiskDecision>();
     public DbSet<RiskRule> RiskRules => Set<RiskRule>();
     public DbSet<Suspension> Suspensions => Set<Suspension>();
+    public DbSet<SecurityIncident> SecurityIncidents => Set<SecurityIncident>();
+    public DbSet<ReviewCase> ReviewCases => Set<ReviewCase>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {

@@ -23,6 +23,47 @@ namespace BlogService.Infrastructure.Migrations
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
 
+            modelBuilder.Entity("BlogService.Domain.Entities.AnalyticsEvent", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<Guid?>("ActorId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("actor_id");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<string>("EventType")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)")
+                        .HasColumnName("event_type");
+
+                    b.Property<Guid?>("PostId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("post_id");
+
+                    b.Property<string>("Referrer")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)")
+                        .HasColumnName("referrer");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CreatedAt")
+                        .HasDatabaseName("ix_analytics_events_time");
+
+                    b.HasIndex("PostId", "EventType", "CreatedAt")
+                        .HasDatabaseName("ix_analytics_events_post_type_time");
+
+                    b.ToTable("analytics_events", "blog");
+                });
+
             modelBuilder.Entity("BlogService.Domain.Entities.ApiKey", b =>
                 {
                     b.Property<Guid>("Id")
@@ -1400,6 +1441,54 @@ namespace BlogService.Infrastructure.Migrations
                         {
                             t.HasCheckConstraint("chk_reactions_type", "type IN ('like','dislike')");
                         });
+                });
+
+            modelBuilder.Entity("BlogService.Domain.Entities.PostStatsDaily", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<long>("Bookmarks")
+                        .HasColumnType("bigint")
+                        .HasColumnName("bookmarks");
+
+                    b.Property<long>("Comments")
+                        .HasColumnType("bigint")
+                        .HasColumnName("comments");
+
+                    b.Property<DateOnly>("Date")
+                        .HasColumnType("date")
+                        .HasColumnName("date");
+
+                    b.Property<long>("Likes")
+                        .HasColumnType("bigint")
+                        .HasColumnName("likes");
+
+                    b.Property<Guid>("PostId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("post_id");
+
+                    b.Property<long>("Shares")
+                        .HasColumnType("bigint")
+                        .HasColumnName("shares");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at");
+
+                    b.Property<long>("Views")
+                        .HasColumnType("bigint")
+                        .HasColumnName("views");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("PostId", "Date")
+                        .IsUnique()
+                        .HasDatabaseName("ux_post_stats_daily_post_date");
+
+                    b.ToTable("post_stats_daily", "blog");
                 });
 
             modelBuilder.Entity("BlogService.Domain.Entities.PostTag", b =>

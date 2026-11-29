@@ -1,4 +1,4 @@
-// File: RiskService.Infrastructure/Services/RiskDecisionService.cs
+﻿// File: RiskService.Infrastructure/Services/RiskDecisionService.cs
 // layer:    Infrastructure / Services
 // purpose:  Rule evaluation + decision persistence for POST /api/v1/risk/decisions (S06).
 //           Velocity rules count recent risk_events per actor+action within window;
@@ -142,6 +142,108 @@ public sealed class RiskDecisionService
         };
         _db.RiskEvents.Add(evt);
         await _db.SaveChangesAsync(ct);
+        await DetectAnomalyAsync(service, action, ct);
         return evt;
+    }
+
+    /// <summary>
+    /// S42 anomaly detection: compare the last hour's event volume for
+    /// service+action against the trailing 7-day hourly baseline. When the
+    /// current hour exceeds 3x baseline (and an absolute floor), raise a
+    /// SecurityIncident + ReviewCase — deduped while one is already open.
+    /// </summary>
+    private async Task DetectAnomalyAsync(string service, string action, CancellationToken ct)
+    {
+        try
+        {
+            var now = DateTime.UtcNow;
+            var hourAgo = now.AddHours(-1);
+            var weekAgo = now.AddDays(-7);
+
+            var current = await _db.RiskEvents.AsNoTracking()
+                .CountAsync(e => e.Service == service && e.Action == action
+                              && e.CreatedAt >= hourAgo, ct);
+            var baseline = await _db.RiskEvents.AsNoTracking()
+                .Where(e => e.Service == service && e.Action == action
+                         && e.CreatedAt >= weekAgo && e.CreatedAt < hourAgo)
+                .GroupBy(_ => 1)
+                .Select(g => (long?)g.Count() / 167.0) // avg per hour over ~7 days
+                .FirstOrDefaultAsync(ct) ?? 0;
+
+            const long floor = 50;
+            if (current < floor || current <= baseline * 3) return;
+
+            var alreadyOpen = await _db.SecurityIncidents.AnyAsync(i =>
+                i.Service == service && i.Action == action
+                && i.Status == "open", ct);
+            if (alreadyOpen) return;
+
+            var incident = new SecurityIncident
+            {
+                Id = Guid.NewGuid(),
+                Service = service,
+                Action = action,
+                Severity = current > baseline * 10 ? "high" : "medium",
+                Summary = $"Anomalous event volume: {current} events in the last hour " +
+                          $"vs baseline {baseline:F1}/hr for {service}/{action}",
+                DetailsJson = JsonSerializer.Serialize(new
+                {
+                    currentHourCount = current,
+                    baselinePerHour = Math.Round(baseline, 2),
+                    windowStart = hourAgo,
+                }),
+                Status = "open",
+                CreatedAt = now,
+            };
+            _db.SecurityIncidents.Add(incident);
+            _db.ReviewCases.Add(new ReviewCase
+            {
+                IncidentId = incident.Id,
+                Service = service,
+                Reason = $"auto-anomaly: {service}/{action} volume spike",
+                Status = "open",
+                CreatedAt = now,
+            });
+            await _db.SaveChangesAsync(ct);
+            _logger.LogWarning(
+                "Security incident opened for {Service}/{Action}: {Count} events/hr vs baseline {Baseline:F1}",
+                service, action, current, baseline);
+        }
+        catch (Exception ex)
+        {
+            // Anomaly detection must never break ingestion.
+            _logger.LogError(ex, "Anomaly detection failed for {Service}/{Action}", service, action);
+        }
+    }
+    // ---------- S42 admin queries ----------
+
+    public IQueryable<SecurityIncident> IncidentsQuery(string? status, int take)
+    {
+        var q = _db.SecurityIncidents.AsNoTracking().AsQueryable();
+        if (!string.IsNullOrWhiteSpace(status)) q = q.Where(i => i.Status == status);
+        return q.OrderByDescending(i => i.CreatedAt).Take(take);
+    }
+
+    public IQueryable<ReviewCase> ReviewCasesQuery(string? status, int take)
+    {
+        var q = _db.ReviewCases.AsNoTracking().AsQueryable();
+        if (!string.IsNullOrWhiteSpace(status)) q = q.Where(r => r.Status == status);
+        return q.OrderByDescending(r => r.CreatedAt).Take(take);
+    }
+
+    public async Task<ReviewCase?> ResolveReviewCaseAsync(Guid id, string resolution, CancellationToken ct)
+    {
+        var rc = await _db.ReviewCases.FirstOrDefaultAsync(r => r.Id == id, ct);
+        if (rc is null) return null;
+        rc.Status = "resolved";
+        rc.Resolution = resolution;
+        rc.UpdatedAt = DateTime.UtcNow;
+        if (rc.IncidentId is not null)
+        {
+            var inc = await _db.SecurityIncidents.FirstOrDefaultAsync(i => i.Id == rc.IncidentId, ct);
+            if (inc is not null) { inc.Status = "resolved"; inc.ResolvedAt = DateTime.UtcNow; }
+        }
+        await _db.SaveChangesAsync(ct);
+        return rc;
     }
 }

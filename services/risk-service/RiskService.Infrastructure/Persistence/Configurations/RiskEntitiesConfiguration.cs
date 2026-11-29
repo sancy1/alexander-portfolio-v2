@@ -101,3 +101,46 @@ public sealed class SuspensionConfiguration : IEntityTypeConfiguration<Suspensio
         builder.HasIndex(e => e.ActorId).HasDatabaseName("ix_suspensions_actor");
     }
 }
+
+public sealed class SecurityIncidentConfiguration : IEntityTypeConfiguration<SecurityIncident>
+{
+    public void Configure(EntityTypeBuilder<SecurityIncident> builder)
+    {
+        builder.ToTable("security_incidents", "risk");
+        builder.HasKey(e => e.Id);
+        builder.Property(e => e.Id).HasColumnName("id").HasColumnType("uuid")
+            .HasDefaultValueSql("gen_random_uuid()");
+        builder.Property(e => e.Service).HasColumnName("service").HasColumnType("varchar(50)").IsRequired();
+        builder.Property(e => e.Action).HasColumnName("action").HasColumnType("varchar(100)");
+        builder.Property(e => e.Severity).HasColumnName("severity").HasColumnType("varchar(20)").IsRequired();
+        builder.Property(e => e.Summary).HasColumnName("summary").HasColumnType("varchar(500)").IsRequired();
+        builder.Property(e => e.DetailsJson).HasColumnName("details_json").HasColumnType("jsonb");
+        builder.Property(e => e.Status).HasColumnName("status").HasColumnType("varchar(20)").IsRequired();
+        builder.Property(e => e.CreatedAt).HasColumnName("created_at").HasColumnType("timestamptz").IsRequired()
+            .HasDefaultValueSql("now()");
+        builder.Property(e => e.ResolvedAt).HasColumnName("resolved_at").HasColumnType("timestamptz");
+        builder.HasIndex(e => new { e.Status, e.CreatedAt }).HasDatabaseName("ix_security_incidents_status");
+    }
+}
+
+public sealed class ReviewCaseConfiguration : IEntityTypeConfiguration<ReviewCase>
+{
+    public void Configure(EntityTypeBuilder<ReviewCase> builder)
+    {
+        builder.ToTable("review_cases", "risk");
+        builder.HasKey(e => e.Id);
+        builder.Property(e => e.Id).HasColumnName("id").HasColumnType("uuid")
+            .HasDefaultValueSql("gen_random_uuid()");
+        builder.Property(e => e.IncidentId).HasColumnName("incident_id").HasColumnType("uuid");
+        builder.Property(e => e.ActorId).HasColumnName("actor_id").HasColumnType("uuid");
+        builder.Property(e => e.Service).HasColumnName("service").HasColumnType("varchar(50)");
+        builder.Property(e => e.Reason).HasColumnName("reason").HasColumnType("varchar(500)").IsRequired();
+        builder.Property(e => e.Status).HasColumnName("status").HasColumnType("varchar(20)").IsRequired();
+        builder.Property(e => e.Resolution).HasColumnName("resolution").HasColumnType("varchar(500)");
+        builder.Property(e => e.AssignedTo).HasColumnName("assigned_to").HasColumnType("uuid");
+        builder.Property(e => e.CreatedAt).HasColumnName("created_at").HasColumnType("timestamptz").IsRequired()
+            .HasDefaultValueSql("now()");
+        builder.Property(e => e.UpdatedAt).HasColumnName("updated_at").HasColumnType("timestamptz");
+        builder.HasIndex(e => e.Status).HasDatabaseName("ix_review_cases_status");
+    }
+}

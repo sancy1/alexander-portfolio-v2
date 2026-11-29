@@ -6,17 +6,29 @@ Rules (must match the .NET JwtGenerator and Go jwt.go):
 - exp REQUIRED — tokens without expiry are rejected.
 - Claims: NameIdentifier (user Guid) -> user_id, type/role -> user_type.
 """
+
 from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass
 
 import jwt
-from jwt import PyJWTError
+from jwt import PyJWKClient, PyJWTError
 
 from app.core.config import get_settings
 
 ALLOWED_ALGORITHMS = ["HS256"]
+ASYMMETRIC_ALGORITHMS = ["RS256", "ES256", "EdDSA"]
+
+_jwks_clients: dict[str, PyJWKClient] = {}
+
+
+def _jwks_client(url: str) -> PyJWKClient:
+    client = _jwks_clients.get(url)
+    if client is None:
+        client = PyJWKClient(url, cache_keys=True, lifespan=3600)
+        _jwks_clients[url] = client
+    return client
 
 
 class JwtValidationError(Exception):
@@ -40,14 +52,29 @@ def validate_token(token: str) -> AuthUser:
     settings = get_settings()
 
     try:
-        payload = jwt.decode(
-            token,
-            settings.jwt_secret,
-            algorithms=ALLOWED_ALGORITHMS,
-            issuer=settings.jwt_issuer,
-            audience=settings.jwt_audience,
-            options={"require": ["exp", "iat"]},
-        )
+        header_alg = jwt.get_unverified_header(token).get("alg", "")
+        if settings.jwks_url and header_alg in ASYMMETRIC_ALGORITHMS:
+            # S42/M-07: asymmetric tokens verified via JWKS.
+            kid = jwt.get_unverified_header(token).get("kid")
+            signing_key = _jwks_client(settings.jwks_url).get_signing_key(kid)
+            payload = jwt.decode(
+                token,
+                signing_key.key,
+                algorithms=ASYMMETRIC_ALGORITHMS,
+                issuer=settings.jwt_issuer,
+                audience=settings.jwt_audience,
+                options={"require": ["exp", "iat"]},
+            )
+        else:
+            # HS256 shared-secret path (legacy + transition fallback).
+            payload = jwt.decode(
+                token,
+                settings.jwt_secret,
+                algorithms=ALLOWED_ALGORITHMS,
+                issuer=settings.jwt_issuer,
+                audience=settings.jwt_audience,
+                options={"require": ["exp", "iat"]},
+            )
     except PyJWTError as exc:
         raise JwtValidationError(str(exc)) from exc
 
@@ -64,12 +91,7 @@ def validate_token(token: str) -> AuthUser:
     except (ValueError, AttributeError) as exc:
         raise JwtValidationError("NameIdentifier is not a valid Guid") from exc
 
-    user_type = (
-        payload.get("type")
-        or payload.get("role")
-        or payload.get("Role")
-        or ""
-    )
+    user_type = payload.get("type") or payload.get("role") or payload.get("Role") or ""
     user_type = str(user_type).lower()
 
     return AuthUser(

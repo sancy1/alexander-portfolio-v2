@@ -13,8 +13,8 @@ os.environ["INTER_SERVICE_API_KEY"] = "test-api-key"
 os.environ["RISK_SERVICE_URL"] = "http://127.0.0.1:1"  # unreachable -> fail closed
 
 from app.core.config import get_settings
-from app.core.ssrf import SsrfError, check_url_safe
 from app.core.redaction import redact_secrets
+from app.core.ssrf import SsrfError, check_url_safe
 from app.infrastructure.risk_client import RiskClient, RiskServiceUnavailable
 
 get_settings.cache_clear()

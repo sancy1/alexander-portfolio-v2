@@ -63,6 +63,8 @@ public class AppDbContext : DbContext
     public DbSet<MediaAsset> MediaAssets => Set<MediaAsset>();
     public DbSet<PostMedia> PostMedia => Set<PostMedia>();
     public DbSet<ScheduledPublication> ScheduledPublications => Set<ScheduledPublication>();
+    public DbSet<AnalyticsEvent> AnalyticsEvents => Set<AnalyticsEvent>();
+    public DbSet<PostStatsDaily> PostStatsDaily => Set<PostStatsDaily>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {

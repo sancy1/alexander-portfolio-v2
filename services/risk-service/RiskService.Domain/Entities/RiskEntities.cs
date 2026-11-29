@@ -64,3 +64,32 @@ public sealed class Suspension
     public bool Lifted { get; set; }
     public DateTime CreatedAt { get; set; }
 }
+
+/// <summary>Security incident raised by anomaly detection (S42).</summary>
+public sealed class SecurityIncident
+{
+    public Guid Id { get; set; }
+    public string Service { get; set; } = string.Empty;
+    public string? Action { get; set; }
+    public string Severity { get; set; } = "medium";   // low|medium|high|critical
+    public string Summary { get; set; } = string.Empty;
+    public string? DetailsJson { get; set; }
+    public string Status { get; set; } = "open";        // open|investigating|resolved|dismissed
+    public DateTime CreatedAt { get; set; }
+    public DateTime? ResolvedAt { get; set; }
+}
+
+/// <summary>Human review workflow item linked to an incident or decision (S42).</summary>
+public sealed class ReviewCase
+{
+    public Guid Id { get; set; }
+    public Guid? IncidentId { get; set; }
+    public Guid? ActorId { get; set; }
+    public string? Service { get; set; }
+    public string Reason { get; set; } = string.Empty;
+    public string Status { get; set; } = "open";        // open|in_review|resolved|dismissed
+    public string? Resolution { get; set; }
+    public Guid? AssignedTo { get; set; }
+    public DateTime CreatedAt { get; set; }
+    public DateTime? UpdatedAt { get; set; }
+}

@@ -9,8 +9,8 @@ import pytest
 os.environ["BYOK_MASTER_KEY"] = "a" * 64  # 32-byte hex test key
 os.environ["BYOK_KEY_VERSION"] = "1"
 
-from app.infrastructure import encryption  # noqa: E402
-from app.infrastructure.encryption import EncryptionError  # noqa: E402
+from app.infrastructure import encryption
+from app.infrastructure.encryption import EncryptionError
 
 
 @pytest.fixture(autouse=True)

@@ -11,8 +11,8 @@ os.environ["DATABASE_URL"] = "postgresql+asyncpg://u:p@localhost/db"
 os.environ["JWT_SECRET"] = "test-secret-key-that-is-at-least-32-chars-long!!"
 os.environ["INTER_SERVICE_API_KEY"] = "test-api-key"
 
-from app.application.context_service import ContextService  # noqa: E402
-from app.application.prompt_service import PromptError, PromptService  # noqa: E402
+from app.application.context_service import ContextService
+from app.application.prompt_service import PromptError, PromptService
 
 
 def _session(first_row=None, scalar=None, all_rows=None):

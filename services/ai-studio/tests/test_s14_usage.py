@@ -23,8 +23,8 @@ def _limits(monkeypatch):
     monkeypatch.setenv("FREE_DAILY_JOBS", "5")
 
 
-from app.application import usage_service  # noqa: E402
-from app.application.usage_service import UsageLimitExceeded, UsageService  # noqa: E402
+from app.application import usage_service
+from app.application.usage_service import UsageLimitExceeded, UsageService
 
 
 def _svc_with_summary(summary_row):

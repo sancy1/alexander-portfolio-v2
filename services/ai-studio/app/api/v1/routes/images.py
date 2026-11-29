@@ -1,4 +1,4 @@
-"""AI image endpoints — library, generate, import, attach (S37)."""
+﻿"""AI image endpoints — library, generate, import, attach (S37)."""
 
 from __future__ import annotations
 
@@ -10,10 +10,11 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.dependencies.auth import AuthUser, get_current_user
+from app.api.v1.dependencies.features import require_images
 from app.application.image_service import MAX_IMAGE_BYTES, ImageService, ImageServiceError
 from app.infrastructure.database import get_session
 
-router = APIRouter(prefix="/api/v1/ai/images", tags=["images"])
+router = APIRouter(prefix="/api/v1/ai/images", tags=["images"], dependencies=[Depends(require_images)])
 
 
 def _svc(session: AsyncSession = Depends(get_session)) -> ImageService:

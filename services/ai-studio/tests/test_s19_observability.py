@@ -8,8 +8,8 @@ os.environ["DATABASE_URL"] = "postgresql+asyncpg://u:p@localhost/db"
 os.environ["JWT_SECRET"] = "test-secret-key-that-is-at-least-32-chars-long!!"
 os.environ["INTER_SERVICE_API_KEY"] = "test-api-key"
 
-from app.core.metrics import Metrics  # noqa: E402
-from app.core.ratelimit import RateLimitMiddleware  # noqa: E402
+from app.core.metrics import Metrics
+from app.core.ratelimit import RateLimitMiddleware
 
 
 def test_metrics_snapshot():
@@ -51,7 +51,7 @@ async def _ok(request):
     return JSONResponse({"ok": True})
 
 
-import pytest  # noqa: E402
+import pytest
 
 
 @pytest.mark.asyncio

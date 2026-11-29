@@ -12,12 +12,12 @@ os.environ["JWT_SECRET"] = "test-secret-key-that-is-at-least-32-chars-long!!"
 os.environ["DATABASE_URL"] = "postgresql+asyncpg://u:p@localhost/db"
 os.environ["INTER_SERVICE_API_KEY"] = "test-api-key"
 
-from app.application.model_router import (  # noqa: E402
+from app.application.model_router import (
     AllModelsRateLimitedError,
     ModelRouter,
     is_retryable_provider_error,
 )
-from app.infrastructure.providers.fake import FakeProvider  # noqa: E402
+from app.infrastructure.providers.fake import FakeProvider
 
 
 def _rows(*specs: dict[str, Any]) -> list[dict[str, Any]]:
@@ -74,10 +74,10 @@ async def test_429_rotates_to_next_model():
         {"provider_name": "p2", "model_name": "m2", "priority": 2},
     )
     router = ModelRouter(session=_session(rows), cooldown_seconds=60)
-    router._providers["p1:m1"] = FailingProvider(RateLimitedError("429"))  # noqa: SLF001
+    router._providers["p1:m1"] = FailingProvider(RateLimitedError("429"))
     completion, entry = await router.generate("hi")
     assert entry.model_name == "m2"
-    assert "p1:m1" in router._cooldowns  # noqa: SLF001
+    assert "p1:m1" in router._cooldowns
 
 
 @pytest.mark.asyncio
@@ -87,14 +87,14 @@ async def test_primary_reclaimed_after_cooldown():
         {"provider_name": "p2", "model_name": "m2", "priority": 2},
     )
     router = ModelRouter(session=_session(rows), cooldown_seconds=0.05)
-    router._providers["p1:m1"] = FailingProvider(RateLimitedError("429"))  # noqa: SLF001
+    router._providers["p1:m1"] = FailingProvider(RateLimitedError("429"))
 
     _, entry = await router.generate("hi")
     assert entry.model_name == "m2"
 
     # Cooldown expires -> primary eligible again
     time.sleep(0.06)
-    router._providers["p1:m1"] = FakeProvider(response_text="back")  # noqa: SLF001
+    router._providers["p1:m1"] = FakeProvider(response_text="back")
     _, entry = await router.generate("hi again")
     assert entry.model_name == "m1"
 
@@ -106,8 +106,8 @@ async def test_all_cooling_raises_friendly_error():
         {"provider_name": "p2", "model_name": "m2", "priority": 2},
     )
     router = ModelRouter(session=_session(rows), cooldown_seconds=60)
-    router._providers["p1:m1"] = FailingProvider(RateLimitedError("429"))  # noqa: SLF001
-    router._providers["p2:m2"] = FailingProvider(ServerError("503"))  # noqa: SLF001
+    router._providers["p1:m1"] = FailingProvider(RateLimitedError("429"))
+    router._providers["p2:m2"] = FailingProvider(ServerError("503"))
     with pytest.raises(AllModelsRateLimitedError, match="rate-limited"):
         await router.generate("hi")
 
@@ -119,11 +119,11 @@ async def test_non_retryable_fails_fast():
         {"provider_name": "p2", "model_name": "m2", "priority": 2},
     )
     router = ModelRouter(session=_session(rows))
-    router._providers["p1:m1"] = FailingProvider(BadRequestError("400"))  # noqa: SLF001
+    router._providers["p1:m1"] = FailingProvider(BadRequestError("400"))
     with pytest.raises(BadRequestError):
         await router.generate("hi")
     # m2 never attempted
-    assert "p2:m2" not in router._providers  # noqa: SLF001
+    assert "p2:m2" not in router._providers
 
 
 @pytest.mark.asyncio
@@ -134,5 +134,5 @@ async def test_model_kwargs_passed_to_provider():
     )
     router = ModelRouter(session=_session(rows))
     _, entry = await router.generate("hi")
-    provider = router._providers["p1:m1"]  # noqa: SLF001
+    provider = router._providers["p1:m1"]
     assert provider.calls[0]["reasoning_effort"] == "low"

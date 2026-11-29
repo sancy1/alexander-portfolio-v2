@@ -21,10 +21,11 @@ class Settings(BaseSettings):
     db_pool_size: int = 10
     db_max_overflow: int = 5
 
-    # JWT (HS256, mirrors auth-service JwtGenerator / notification jwt.go)
+    # JWT (HS256 shared-secret; RS256 via JWKS when jwks_url set — S42/M-07)
     jwt_secret: str = Field(..., min_length=32)
     jwt_issuer: str = "auth-service"
     jwt_audience: str = "portfolio-api"
+    jwks_url: str = ""  # e.g. https://auth.example.com/.well-known/jwks.json
 
     # Inter-service auth (shared key MVP — per-pair keys deferred, D6)
     inter_service_api_key: str = ""
@@ -62,6 +63,12 @@ class Settings(BaseSettings):
     duplicate_cosine_threshold: float = 0.82  # 0..1, higher = stricter
     duplicate_ngram_threshold: float = 0.6
     duplicate_top_k: int = 5
+
+    # S44: feature flags (config-based rollout)
+    feature_voice: bool = True
+    feature_images: bool = True
+    feature_automation_plans: bool = True
+    feature_assist: bool = True
 
     # S33: research & citations
     web_search_provider: str = "fake"  # "fake" | "duckduckgo"

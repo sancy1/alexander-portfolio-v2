@@ -1,4 +1,4 @@
-"""Automation plan routes (S39) — RRULE-driven recurring generation."""
+﻿"""Automation plan routes (S39) — RRULE-driven recurring generation."""
 
 from __future__ import annotations
 
@@ -11,11 +11,12 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.dependencies.auth import AuthUser, get_current_user
+from app.api.v1.dependencies.features import require_automation_plans
 from app.application.job_service import JobError
 from app.application.plan_service import PlanService
 from app.infrastructure.database import get_session
 
-router = APIRouter(prefix="/api/v1/ai/automation-plans", tags=["automation-plans"])
+router = APIRouter(prefix="/api/v1/ai/automation-plans", tags=["automation-plans"], dependencies=[Depends(require_automation_plans)])
 
 
 def _svc(session: AsyncSession = Depends(get_session)) -> PlanService:

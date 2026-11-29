@@ -13,8 +13,8 @@ os.environ["JWT_SECRET"] = "test-secret-key-that-is-at-least-32-chars-long!!"
 os.environ["INTER_SERVICE_API_KEY"] = "test-api-key"
 os.environ["FREE_DAILY_JOBS"] = "50"
 
-from app.application.job_service import JobError, JobService  # noqa: E402
-from app.application.usage_service import UsageLimitExceeded  # noqa: E402
+from app.application.job_service import JobError, JobService
+from app.application.usage_service import UsageLimitExceeded
 
 
 def _session(returning_row=None):

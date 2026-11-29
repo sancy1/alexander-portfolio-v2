@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import os
 import uuid
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -12,9 +12,9 @@ os.environ["JWT_SECRET"] = "test-secret-key-that-is-at-least-32-chars-long!!"
 os.environ["DATABASE_URL"] = "postgresql+asyncpg://u:p@localhost/db"
 os.environ["INTER_SERVICE_API_KEY"] = "test-api-key"
 
-from app.application.byok_service import ByokError  # noqa: E402
-from app.application.custom_provider_service import CustomProviderService  # noqa: E402
-from app.domain.models import UserAIProvider  # noqa: E402
+from app.application.byok_service import ByokError
+from app.application.custom_provider_service import CustomProviderService
+from app.domain.models import UserAIProvider
 
 
 def _svc():
@@ -31,7 +31,7 @@ def _svc():
 def test_unsafe_urls_rejected(url):
     svc, _ = _svc()
     with pytest.raises(ByokError) as ei:
-        svc._check_url(url)  # noqa: SLF001
+        svc._check_url(url)
     assert ei.value.code == "UNSAFE_URL"
 
 
@@ -42,21 +42,21 @@ def test_unsafe_urls_rejected(url):
 ])
 def test_safe_urls_accepted(url):
     svc, _ = _svc()
-    svc._check_url(url)  # noqa: SLF001 — must not raise
+    svc._check_url(url)
 
 
 def test_encrypt_key_into_and_decrypt():
     svc, _ = _svc()
     row = UserAIProvider(user_id=uuid.uuid4(), name="groq",
                          base_url="https://api.groq.com/openai/v1")
-    svc._encrypt_key_into(row, "gsk_test_key_12345")  # noqa: SLF001
+    svc._encrypt_key_into(row, "gsk_test_key_12345")
     assert row.ciphertext and row.masked_hint == "gsk_...2345"
     assert "gsk_test_key_12345" not in (row.ciphertext or "")
     # Decrypt round-trip via static helper
-    assert CustomProviderService._decrypt_key(row) == "gsk_test_key_12345"  # noqa: SLF001
+    assert CustomProviderService._decrypt_key(row) == "gsk_test_key_12345"
 
 
 def test_decrypt_key_none_safe():
-    assert CustomProviderService._decrypt_key(None) is None  # noqa: SLF001
+    assert CustomProviderService._decrypt_key(None) is None
     empty = UserAIProvider(user_id=uuid.uuid4(), name="x", base_url="https://x.com")
-    assert CustomProviderService._decrypt_key(empty) is None  # noqa: SLF001
+    assert CustomProviderService._decrypt_key(empty) is None

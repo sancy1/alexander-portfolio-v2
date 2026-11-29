@@ -1,4 +1,4 @@
-"""Voice-to-post routes (S40) — transcription, edit, draft conversion."""
+﻿"""Voice-to-post routes (S40) — transcription, edit, draft conversion."""
 
 from __future__ import annotations
 
@@ -9,11 +9,12 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.dependencies.auth import AuthUser, get_current_user
+from app.api.v1.dependencies.features import require_voice
 from app.application.job_service import JobError
 from app.application.voice_service import VoiceService, VoiceServiceError
 from app.infrastructure.database import get_session
 
-router = APIRouter(prefix="/api/v1/ai/voice", tags=["voice"])
+router = APIRouter(prefix="/api/v1/ai/voice", tags=["voice"], dependencies=[Depends(require_voice)])
 
 
 def _svc(session: AsyncSession = Depends(get_session)) -> VoiceService:

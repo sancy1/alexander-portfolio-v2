@@ -1,10 +1,11 @@
-// File: RiskService.API/Controllers/RiskController.cs
+﻿// File: RiskService.API/Controllers/RiskController.cs
 // layer:    API / Controllers
 // purpose:  Internal risk API (S06): synchronous decisions + async event ingestion.
 //           Auth: X-Api-Key only (service-to-service; no JWT by design).
 
 using System.Text.Json;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
 using RiskService.Infrastructure.Services;
 
 namespace RiskService.API.Controllers;
@@ -18,6 +19,11 @@ public sealed class DecisionRequestDto
     public string? IpAddress { get; set; }
     public string? RequestId { get; set; }
     public JsonElement? Signals { get; set; }
+}
+
+public sealed class ResolveCaseRequest
+{
+    public string Resolution { get; set; } = string.Empty;
 }
 
 public sealed class RiskEventRequestDto
@@ -126,5 +132,43 @@ public sealed class RiskController : ControllerBase
             body.IpAddress, body.RequestId, body.Signals, ct);
 
         return Accepted(new { eventId = evt.Id });
+    }
+
+    /// <summary>GET /api/v1/risk/incidents — list security incidents (S42).</summary>
+    [HttpGet("incidents")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    public async Task<IActionResult> Incidents(
+        [FromQuery] string? status, [FromQuery] int take = 50, CancellationToken ct = default)
+    {
+        if (!AuthenticateCaller()) return Unauthorized(new { error = "Invalid or missing API key" });
+        take = Math.Clamp(take, 1, 200);
+        var q = _risk.IncidentsQuery(status, take);
+        return Ok(new { incidents = await q.ToListAsync(ct) });
+    }
+
+    /// <summary>GET /api/v1/risk/review-cases — list review cases (S42).</summary>
+    [HttpGet("review-cases")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    public async Task<IActionResult> ReviewCases(
+        [FromQuery] string? status, [FromQuery] int take = 50, CancellationToken ct = default)
+    {
+        if (!AuthenticateCaller()) return Unauthorized(new { error = "Invalid or missing API key" });
+        take = Math.Clamp(take, 1, 200);
+        var q = _risk.ReviewCasesQuery(status, take);
+        return Ok(new { cases = await q.ToListAsync(ct) });
+    }
+
+    /// <summary>POST /api/v1/risk/review-cases/{id}/resolve — close a review case.</summary>
+    [HttpPost("review-cases/{id:guid}/resolve")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> ResolveCase(Guid id, [FromBody] ResolveCaseRequest body, CancellationToken ct)
+    {
+        if (!AuthenticateCaller()) return Unauthorized(new { error = "Invalid or missing API key" });
+        var rc = await _risk.ResolveReviewCaseAsync(id, body.Resolution, ct);
+        return rc is null ? NotFound() : Ok(new { id = rc.Id, status = rc.Status });
     }
 }

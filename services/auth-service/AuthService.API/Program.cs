@@ -85,6 +85,7 @@ if (string.IsNullOrEmpty(jwtSecret))
 // ✅ FIX 1: Use UTF8 encoding to avoid dropping special characters in secrets
 var key = Encoding.UTF8.GetBytes(jwtSecret);
 var isDevelopment = builder.Environment.IsDevelopment();
+var rsaKeys = new RsaJwtKeyProvider();
 
 builder.Services.AddAuthentication(options =>
 {
@@ -99,7 +100,10 @@ builder.Services.AddAuthentication(options =>
     options.TokenValidationParameters = new TokenValidationParameters
     {
         ValidateIssuerSigningKey = true,
-        IssuerSigningKey = new SymmetricSecurityKey(key),
+        // S42: RS256 (JWKS) + HS256 fallback during migration.
+        IssuerSigningKeys = rsaKeys.PublicKey is { } rsaPub
+            ? new Microsoft.IdentityModel.Tokens.SecurityKey[] { rsaPub, new SymmetricSecurityKey(key) }
+            : new Microsoft.IdentityModel.Tokens.SecurityKey[] { new SymmetricSecurityKey(key) },
         ValidateIssuer = true,
         ValidIssuer = Environment.GetEnvironmentVariable("JWT_ISSUER") ?? "auth-service",
         ValidateAudience = true,
@@ -199,6 +203,7 @@ builder.Services.AddScoped<IUnitOfWork, UnitOfWork>();
 builder.Services.AddSingleton<IPasswordHasher, PasswordHasher>();
 builder.Services.AddSingleton<ILoginLockoutService, LoginLockoutService>();
 builder.Services.AddSingleton<AuthService.Application.Interfaces.Security.IAdminKeyValidator, AuthService.Infrastructure.Security.AdminKeyValidator>();
+builder.Services.AddSingleton(rsaKeys);
 builder.Services.AddSingleton<IJwtGenerator, JwtGenerator>();
 
 // Register MediatR

@@ -90,6 +90,8 @@ class JobService:
         user_type: str = "user",
         context_post_ids: list[str] | None = None,
         title: str | None = None,
+        image_mode: str | None = None,
+        image_prompt: str | None = None,
     ) -> JobView:
         """Reserve allowance slot + insert queued job atomically."""
         usage = UsageService(self._session)
@@ -102,8 +104,11 @@ class JobService:
                     text(
                         f"""
                     INSERT INTO ai_studio.generation_jobs
-                        (user_id, prompt, role, max_tokens, temperature, correlation_id, user_type, context_post_ids, title)
-                    VALUES (:uid, :prompt, :role, :max_tokens, :temp, :corr, :utype, CAST(:ctx AS jsonb), :title)
+                        (user_id, prompt, role, max_tokens, temperature,
+                         correlation_id, user_type, context_post_ids, title,
+                         image_mode, image_prompt)
+                    VALUES (:uid, :prompt, :role, :max_tokens, :temp, :corr, :utype,
+                            CAST(:ctx AS jsonb), :title, :img_mode, :img_prompt)
                     RETURNING {_JOB_COLS}
                     """
                     ),
@@ -117,6 +122,8 @@ class JobService:
                         "utype": user_type,
                         "ctx": json.dumps(context_post_ids or []),
                         "title": title,
+                        "img_mode": image_mode,
+                        "img_prompt": image_prompt,
                     },
                 )
             )
@@ -575,6 +582,20 @@ class JobService:
             logger.warning("seo pass failed", job_id=str(job["id"]), error=str(exc))
             return None
 
+    async def _generate_and_attach_image(
+        self, job_id: uuid.UUID, user_id: uuid.UUID, post_id: str, prompt: str
+    ) -> None:
+        """S37: generate a cover image and attach it to the Blog draft. Best-effort."""
+        try:
+            from app.application.image_service import ImageService
+
+            svc = ImageService(self._session)
+            gen = await svc.generate(user_id, prompt, job_id=job_id)
+            await svc.attach(uuid.UUID(gen["imageId"]), user_id, post_id=uuid.UUID(post_id))
+            await self.emit_event(job_id, "image_attached", {"postId": post_id})
+        except Exception as exc:  # noqa: BLE001 — image failure must not fail the job
+            logger.warning("image generate/attach failed", job_id=str(job_id), error=str(exc))
+
     async def _hand_off_to_blog(
         self, job: dict, user_id: uuid.UUID, text_body: str, seo: dict | None = None
     ) -> None:
@@ -585,11 +606,16 @@ class JobService:
         try:
             row = (
                 await self._session.execute(
-                    text("SELECT title, prompt FROM ai_studio.generation_jobs WHERE id = :id"),
+                    text(
+                        "SELECT title, prompt, image_mode, image_prompt "
+                        "FROM ai_studio.generation_jobs WHERE id = :id"
+                    ),
                     {"id": job_id},
                 )
             ).first()
             title = self._derive_title(job["prompt"], text_body, row[0] if row else None)
+            image_mode = row[2] if row is not None and len(row) > 2 else None
+            image_prompt = row[3] if row is not None and len(row) > 3 else None
             excerpt = " ".join(text_body.split())[:300]
             if seo and seo.get("text"):
                 # prefer SEO meta description line if present
@@ -618,6 +644,11 @@ class JobService:
             await self._duplicate_check(job_id, title, text_body, stage="pre_handoff")
             resp = await get_blog_client().create_draft(payload)
             post_id = resp.get("post_id") or resp.get("postId")
+            # S37: image_mode=generate → produce cover image and attach to draft.
+            if image_mode == "generate" and post_id:
+                await self._generate_and_attach_image(
+                    job_id, user_id, post_id, image_prompt or title
+                )
             await self._session.execute(
                 text(
                     """

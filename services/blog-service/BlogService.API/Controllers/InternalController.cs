@@ -166,6 +166,54 @@ public sealed class InternalController : ControllerBase
     }
 
     /// <summary>
+    /// GET /internal/v1/media?user_id={guid}&q={text}&limit={n}
+    /// Lists a member's active media assets for AI Studio library matching (S37).
+    /// </summary>
+    [HttpGet("media")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    public async Task<IActionResult> ListMedia(
+        [FromQuery] Guid user_id, [FromQuery] string? q = null,
+        [FromQuery] int limit = 50, CancellationToken ct = default)
+    {
+        if (AuthenticateCaller() is null)
+        {
+            return Unauthorized(new { error = "Invalid or missing API key" });
+        }
+
+        var memberExists = await _db.BlogMembers.AsNoTracking()
+            .AnyAsync(m => m.Id == user_id && m.Status == "active", ct);
+        if (!memberExists)
+        {
+            return BadRequest(new { error = "user_id does not match an active blog member" });
+        }
+
+        var query = _db.MediaAssets.AsNoTracking()
+            .Where(m => m.OwnerId == user_id && m.IsActive && m.DeletedAt == null);
+        if (!string.IsNullOrWhiteSpace(q))
+        {
+            var term = q.Trim();
+            query = query.Where(m => m.FileName.Contains(term) || (m.AltText != null && m.AltText.Contains(term)));
+        }
+        var items = await query
+            .OrderByDescending(m => m.CreatedAt)
+            .Take(Math.Clamp(limit, 1, 100))
+            .Select(m => new
+            {
+                media_id = m.Id,
+                file_name = m.FileName,
+                content_type = m.ContentType,
+                file_size = m.FileSize,
+                url = m.Url,
+                thumbnail_url = m.ThumbnailUrl,
+                alt_text = m.AltText,
+                created_at = m.CreatedAt,
+            })
+            .ToListAsync(ct);
+        return Ok(new { items });
+    }
+
+    /// <summary>
     /// GET /internal/v1/content/{postId}?user_id={guid}
     /// Published posts are returned to any authorised caller; drafts/scheduled
     /// are returned only when user_id matches the author AND the member exists.

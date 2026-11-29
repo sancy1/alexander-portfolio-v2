@@ -124,6 +124,41 @@ class BlogClient:
         )
         return r.json().get("posts", [])
 
+    async def list_media(
+        self, user_id: str, q: str | None = None, limit: int = 50
+    ) -> list[dict[str, Any]]:
+        """GET /internal/v1/media?user_id=&q= — user's media library (S37)."""
+        params: dict[str, Any] = {"user_id": user_id, "limit": limit}
+        if q:
+            params["q"] = q
+        r = await self._request("GET", "/internal/v1/media", params=params, headers=self._headers())
+        return r.json().get("items", [])
+
+    async def import_media(
+        self,
+        user_id: str,
+        content: bytes,
+        filename: str,
+        content_type: str,
+        alt_text: str | None = None,
+        post_id: str | None = None,
+    ) -> dict[str, Any]:
+        """POST /internal/v1/media/import — push image bytes to Blog media library (S37)."""
+        headers = {k: v for k, v in self._headers().items() if k != "Content-Type"}
+        data: dict[str, str] = {"user_id": user_id}
+        if alt_text:
+            data["alt_text"] = alt_text
+        if post_id:
+            data["post_id"] = post_id
+        r = await self._request(
+            "POST",
+            "/internal/v1/media/import",
+            data=data,
+            files={"file": (filename, content, content_type)},
+            headers=headers,
+        )
+        return r.json()
+
     async def aclose(self) -> None:
         await self._client.aclose()
 

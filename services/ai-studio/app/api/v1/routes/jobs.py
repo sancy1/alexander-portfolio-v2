@@ -28,6 +28,8 @@ class CreateJobRequest(BaseModel):
     temperature: float = Field(default=0.7, ge=0.0, le=2.0)
     context_post_ids: list[str] = Field(default_factory=list, max_length=20)
     title: str | None = Field(default=None, max_length=300)
+    image_mode: str | None = Field(default=None, pattern="^(ask|library|generate)$")
+    image_prompt: str | None = Field(default=None, max_length=2000)
 
 
 def _job_json(v: JobView) -> dict:
@@ -71,6 +73,8 @@ async def create_job(
             user_type=user.user_type,
             context_post_ids=body.context_post_ids,
             title=body.title,
+            image_mode=body.image_mode,
+            image_prompt=body.image_prompt,
         )
     except UsageLimitExceeded as exc:
         raise HTTPException(

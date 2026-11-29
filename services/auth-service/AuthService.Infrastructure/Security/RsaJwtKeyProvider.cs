@@ -19,6 +19,14 @@ public sealed class RsaJwtKeyProvider : IDisposable
         var pem = Environment.GetEnvironmentVariable("JWT_RSA_PRIVATE_KEY");
         if (string.IsNullOrWhiteSpace(pem)) return;
 
+        // Accept raw PEM or base64-encoded PEM (single-line env friendly).
+        pem = pem.Replace("\\n", "\n");
+        if (!pem.Contains("BEGIN"))
+        {
+            try { pem = System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(pem)); }
+            catch (FormatException) { /* leave as-is; ImportFromPem will fail below */ }
+        }
+
         _rsa = RSA.Create();
         _rsa.ImportFromPem(pem);
     }

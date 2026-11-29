@@ -7,6 +7,7 @@ circuit breaker, timeout budgets, X-Api-Key + X-Correlation-Id headers.
 from __future__ import annotations
 
 import uuid
+from datetime import UTC
 from typing import Any
 
 import httpx
@@ -84,6 +85,17 @@ class BlogClient:
             "POST", "/internal/v1/drafts", json=payload, headers=self._headers()
         )
         return r.json()
+
+    async def schedule_post(self, post_id: str, scheduled_at) -> dict[str, Any]:
+        """POST /internal/v1/posts/{id}/schedule — schedule a draft (S39)."""
+        if scheduled_at.tzinfo is None:
+            scheduled_at = scheduled_at.replace(tzinfo=UTC)
+        resp = await self._client.post(
+            f"/internal/v1/posts/{post_id}/schedule",
+            json={"scheduled_at": scheduled_at.isoformat()},
+        )
+        resp.raise_for_status()
+        return resp.json()
 
     async def get_post_status(self, post_id: str) -> dict[str, Any]:
         """GET /internal/v1/posts/{id}/status â€” reconciliation."""

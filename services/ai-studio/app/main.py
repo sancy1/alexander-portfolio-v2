@@ -22,6 +22,7 @@ from app.api.v1.routes import (
     prompts,
     usage,
 )
+from app.api.v1.routes import automation_plans as plan_routes
 from app.api.v1.routes import images as image_routes
 from app.api.v1.routes import settings as user_settings_routes
 from app.api.v1.routes.admin import _require_admin as _admin_user
@@ -102,6 +103,7 @@ app.include_router(assist.router)
 app.include_router(prompts.router)
 app.include_router(user_settings_routes.router)
 app.include_router(image_routes.router)
+app.include_router(plan_routes.router)
 
 
 @app.get("/api/v1/ai/metrics")

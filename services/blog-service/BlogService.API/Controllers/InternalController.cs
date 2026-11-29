@@ -10,6 +10,7 @@ using System.Text.Json;
 using BlogService.Application.Interfaces;
 using BlogService.Application.Interfaces.Messaging;
 using BlogService.Domain.Entities;
+using BlogService.Domain.Services;
 using BlogService.Infrastructure.Persistence;
 using BlogService.Infrastructure.Resilience;
 using BlogService.Infrastructure.Services;
@@ -364,6 +365,23 @@ public sealed class InternalController : ControllerBase
                 CreatedAt = DateTime.UtcNow
             });
 
+            // S38: drafts created directly in 'scheduled' status must also
+            // enter the scheduled_publications worker queue.
+            if (post.Status == PostStatus.Scheduled && post.ScheduledAt is not null)
+            {
+                _db.ScheduledPublications.Add(new ScheduledPublication
+                {
+                    Id = Guid.NewGuid(),
+                    PostId = post.Id,
+                    AuthorId = post.AuthorId,
+                    ScheduledAt = post.ScheduledAt.Value,
+                    Status = ScheduledPubStatus.Scheduled,
+                    NextAttemptAt = post.ScheduledAt.Value,
+                    CreatedAt = DateTime.UtcNow,
+                    UpdatedAt = DateTime.UtcNow,
+                });
+            }
+
             await _outbox.EmitAsync(
                 post.AuthorId, "user", "blog.post.created", "blog.post.created",
                 new { postId = post.Id, authorId = post.AuthorId, title = post.Title, slug = post.Slug, status = post.Status, origin = post.Origin, jobId = jobId.Value },
@@ -373,6 +391,52 @@ public sealed class InternalController : ControllerBase
 
         _logger.LogInformation("AI draft {PostId} created for user {UserId} (job {JobId})", post.Id, userId, jobId);
         return StatusCode(StatusCodes.Status201Created, new { post_id = post.Id, status = post.Status });
+    }
+
+    /// <summary>
+    /// POST /internal/v1/posts/{id}/schedule — schedule an existing draft/post
+    /// for future publishing (S39 automation publish_policy=schedule).
+    /// Body: { "scheduled_at": "<iso8601>" }
+    /// </summary>
+    [HttpPost("posts/{id:guid}/schedule")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> SchedulePost(Guid id, [FromBody] JsonElement body, CancellationToken ct)
+    {
+        if (AuthenticateCaller() is null)
+        {
+            return Unauthorized(new { error = "Invalid or missing API key" });
+        }
+        var scheduledAt = ReadDateTime(body, "scheduled_at", "scheduledAt");
+        if (scheduledAt is null)
+        {
+            return BadRequest(new { error = "scheduled_at is required (ISO 8601)" });
+        }
+        if (scheduledAt <= DateTime.UtcNow)
+        {
+            return BadRequest(new { error = "scheduled_at must be in the future" });
+        }
+
+        var post = await _db.Posts.AsNoTracking()
+            .Where(p => p.Id == id && !p.IsDeleted)
+            .Select(p => new { p.AuthorId })
+            .FirstOrDefaultAsync(ct);
+        if (post is null) return NotFound();
+
+        try
+        {
+            var updated = await _posts.TransitionAsync(
+                id, post.AuthorId, isAdmin: true,
+                PostStatus.Scheduled, scheduledAt, ct);
+            if (updated is null) return NotFound();
+            return Ok(new { post_id = updated.Id, status = updated.Status, scheduled_at = updated.ScheduledAt });
+        }
+        catch (InvalidPostTransitionException ex)
+        {
+            return BadRequest(new { error = ex.Message });
+        }
     }
 
     /// <summary>GET /internal/v1/posts/{id}/status — reconciliation for AI jobs.</summary>

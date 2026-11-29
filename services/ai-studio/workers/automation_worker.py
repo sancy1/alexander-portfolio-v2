@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 
 from app.application.automation_service import AutomationService
+from app.application.plan_service import PlanService
 from app.core.logging import get_logger
 from app.infrastructure.database import _session_factory
 
@@ -21,6 +22,12 @@ async def run(stop: asyncio.Event) -> None:
                 n = await AutomationService(session).run_due()
                 if n:
                     logger.info("automation enqueued jobs", count=n)
+            async with _session_factory() as session:
+                plans = PlanService(session)
+                started = await plans.run_due()
+                synced = await plans.reconcile_runs()
+                if started or synced:
+                    logger.info("automation plans tick", started=started, synced=synced)
         except asyncio.CancelledError:
             raise
         except Exception:

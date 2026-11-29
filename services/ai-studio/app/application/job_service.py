@@ -38,6 +38,9 @@ class JobView:
     model: str | None
     prompt_tokens: int
     completion_tokens: int
+    title: str | None
+    blog_post_id: uuid.UUID | None
+    blog_status: str | None
     created_at: datetime
     finished_at: datetime | None
 
@@ -55,6 +58,9 @@ def _row_to_view(r) -> JobView:
         model=r["model"],
         prompt_tokens=r["prompt_tokens"],
         completion_tokens=r["completion_tokens"],
+        title=r.get("title"),
+        blog_post_id=r.get("blog_post_id"),
+        blog_status=r.get("blog_status"),
         created_at=r["created_at"],
         finished_at=r["finished_at"],
     )
@@ -62,7 +68,8 @@ def _row_to_view(r) -> JobView:
 
 _JOB_COLS = """
     id, status, prompt, role, result_text, error_code, error_message,
-    provider, model, prompt_tokens, completion_tokens, created_at, finished_at
+    provider, model, prompt_tokens, completion_tokens, title, blog_post_id,
+    blog_status, created_at, finished_at
 """
 
 
@@ -80,6 +87,7 @@ class JobService:
         correlation_id: uuid.UUID | None = None,
         user_type: str = "user",
         context_post_ids: list[str] | None = None,
+        title: str | None = None,
     ) -> JobView:
         """Reserve allowance slot + insert queued job atomically."""
         usage = UsageService(self._session)
@@ -92,8 +100,8 @@ class JobService:
                     text(
                         f"""
                     INSERT INTO ai_studio.generation_jobs
-                        (user_id, prompt, role, max_tokens, temperature, correlation_id, user_type, context_post_ids)
-                    VALUES (:uid, :prompt, :role, :max_tokens, :temp, :corr, :utype, CAST(:ctx AS jsonb))
+                        (user_id, prompt, role, max_tokens, temperature, correlation_id, user_type, context_post_ids, title)
+                    VALUES (:uid, :prompt, :role, :max_tokens, :temp, :corr, :utype, CAST(:ctx AS jsonb), :title)
                     RETURNING {_JOB_COLS}
                     """
                     ),
@@ -106,6 +114,7 @@ class JobService:
                         "corr": correlation_id,
                         "utype": user_type,
                         "ctx": json.dumps(context_post_ids or []),
+                        "title": title,
                     },
                 )
             )
@@ -377,6 +386,7 @@ class JobService:
             await self._emit_completed(
                 job_id, user_id, entry.provider_name, entry.model_name, completion
             )
+            await self._hand_off_to_blog(job, user_id, completion.text)
         except AllModelsRateLimitedError as exc:
             await self._fail_or_retry(job, "RATE_LIMITED", str(exc)[:500])
             await self.emit_event(
@@ -398,6 +408,98 @@ class JobService:
                 {"code": "GENERATION_FAILED"},
             )
             await self._session.commit()
+
+    # ---- S18: Blog handoff ----
+
+    @staticmethod
+    def _derive_title(prompt: str, text: str, explicit: str | None = None) -> str:
+        if explicit:
+            return explicit[:300]
+        for line in text.splitlines():
+            line = line.strip()
+            if line.startswith("#"):
+                return line.lstrip("#").strip()[:300]
+        return prompt[:300] or "Untitled"
+
+    async def _hand_off_to_blog(self, job: dict, user_id: uuid.UUID, text_body: str) -> None:
+        """Create a Blog draft via internal API; idempotent on job_id."""
+        from app.infrastructure.blog_client import get_blog_client
+
+        job_id = job["id"]
+        try:
+            row = (
+                await self._session.execute(
+                    text("SELECT title, prompt FROM ai_studio.generation_jobs WHERE id = :id"),
+                    {"id": job_id},
+                )
+            ).first()
+            title = self._derive_title(job["prompt"], text_body, row[0] if row else None)
+            excerpt = " ".join(text_body.split())[:300]
+            payload = {
+                "job_id": str(job_id),
+                "user_id": str(user_id),
+                "origin": "ai_assisted",
+                "result": {
+                    "title": title,
+                    "body_markdown": text_body,
+                    "excerpt": excerpt,
+                },
+                "usage": {
+                    "provider": job.get("provider"),
+                    "model": job.get("model"),
+                },
+            }
+            resp = await get_blog_client().create_draft(payload)
+            post_id = resp.get("post_id") or resp.get("postId")
+            await self._session.execute(
+                text(
+                    """
+                    UPDATE ai_studio.generation_jobs
+                    SET blog_post_id = :pid, blog_status = :st, updated_at = now()
+                    WHERE id = :id
+                    """
+                ),
+                {"pid": post_id, "st": resp.get("status", "draft"), "id": job_id},
+            )
+            await self.emit_event(job_id, "blog_draft_created", {"postId": post_id})
+            await self._session.commit()
+        except Exception as exc:  # handoff failure must not fail the job
+            logger.warning("blog handoff failed", job_id=str(job_id), error=str(exc))
+            await self._session.execute(
+                text(
+                    "UPDATE ai_studio.generation_jobs SET blog_status = 'handoff_failed', updated_at = now() WHERE id = :id"
+                ),
+                {"id": job_id},
+            )
+            await self.emit_event(job_id, "handoff_failed", {"error": str(exc)[:200]})
+            await self._session.commit()
+
+    async def reconcile_handoffs(self, limit: int = 10) -> int:
+        """Retry Blog draft creation for succeeded jobs missing a post (idempotent)."""
+        rows = (
+            (
+                await self._session.execute(
+                    text(
+                        """
+                    SELECT id, user_id, prompt, result_text FROM ai_studio.generation_jobs
+                    WHERE status = 'succeeded' AND blog_post_id IS NULL
+                      AND (blog_status IS NULL OR blog_status = 'handoff_failed')
+                    ORDER BY finished_at LIMIT :lim
+                    """
+                    ),
+                    {"lim": limit},
+                )
+            )
+            .mappings()
+            .all()
+        )
+        for r in rows:
+            await self._hand_off_to_blog(
+                {"id": r["id"], "prompt": r["prompt"], "provider": None, "model": None},
+                r["user_id"],
+                r["result_text"] or "",
+            )
+        return len(rows)
 
     async def _fail_or_retry(self, job: dict, code: str, message: str) -> None:
         if job["attempts"] < job["max_attempts"]:

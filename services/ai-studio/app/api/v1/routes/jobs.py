@@ -27,6 +27,7 @@ class CreateJobRequest(BaseModel):
     max_tokens: int | None = Field(default=None, ge=1, le=32_768)
     temperature: float = Field(default=0.7, ge=0.0, le=2.0)
     context_post_ids: list[str] = Field(default_factory=list, max_length=20)
+    title: str | None = Field(default=None, max_length=300)
 
 
 def _job_json(v: JobView) -> dict:
@@ -42,6 +43,9 @@ def _job_json(v: JobView) -> dict:
         "model": v.model,
         "promptTokens": v.prompt_tokens,
         "completionTokens": v.completion_tokens,
+        "title": v.title,
+        "blogPostId": str(v.blog_post_id) if v.blog_post_id else None,
+        "blogStatus": v.blog_status,
         "createdAt": v.created_at.isoformat() if v.created_at else None,
         "finishedAt": v.finished_at.isoformat() if v.finished_at else None,
     }
@@ -65,6 +69,7 @@ async def create_job(
             correlation_id=getattr(request.state, "correlation_id", None),
             user_type=user.user_type,
             context_post_ids=body.context_post_ids,
+            title=body.title,
         )
     except UsageLimitExceeded as exc:
         raise HTTPException(

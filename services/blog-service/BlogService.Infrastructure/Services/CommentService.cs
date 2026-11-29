@@ -68,9 +68,12 @@ public sealed class CommentService
         await _db.Database.ExecuteSqlAsync(
             $"UPDATE blog.posts SET comment_count = comment_count + 1 WHERE id = {postId}", ct);
         await _db.SaveChangesAsync(ct);
-        await _outbox.EmitAsync(
-            authorId, "user", "blog.comment.created", "blog.comment.created",
-            new { commentId = comment.Id, postId, authorId, parentId }, ct: ct);
+        if (post.AuthorId != authorId)
+        {
+            await _outbox.EmitAsync(
+                post.AuthorId, "user", "blog.comment.created", "blog.comment.created",
+                new { commentId = comment.Id, postId, commenterId = authorId, parentId }, ct: ct);
+        }
         return comment;
     }
 

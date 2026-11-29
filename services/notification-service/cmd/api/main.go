@@ -146,13 +146,13 @@ func main() {
 			Enabled:    apiKey != "",
 			PathPrefix: "/api/v1", // Landing-page-service uses /api/v1/outbox
 		},
-		// Easy to add more services:
-		// {
-		//     Name:    "blog-service",
-		//     URL:     getEnvOrDefault("BLOG_SERVICE_URL", "http://localhost:5288"),
-		//     APIKey:  apiKey,
-		//     Enabled: apiKey != "" && os.Getenv("BLOG_SERVICE_URL") != "",
-		// },
+		{
+			Name:       "blog-service",
+			URL:        getEnvOrDefault("BLOG_SERVICE_URL", "http://localhost:5290"),
+			APIKey:     apiKey,
+			Enabled:    apiKey != "",
+			PathPrefix: "/api/v1", // Blog-service uses /api/v1/outbox
+		},
 	}
 
 	// Start generic ingestor for each enabled service

@@ -62,11 +62,11 @@ public sealed class EngagementService
 
         await _db.SaveChangesAsync(ct);
         var mine = oldType == type ? null : type;
-        if (mine is not null)
+        if (mine is not null && post.AuthorId != userId)
         {
             await _outbox.EmitAsync(
-                userId, "user", "blog.post.reaction", "blog.post.reaction",
-                new { postId, userId, type = mine }, ct: ct);
+                post.AuthorId, "user", "blog.post.reaction", "blog.post.reaction",
+                new { postId, reactorId = userId, type = mine }, ct: ct);
         }
         var counts = await _db.Posts.AsNoTracking()
             .Where(p => p.Id == postId)
@@ -143,7 +143,7 @@ public sealed class EngagementService
             _db.Follows.Add(new Follow { FollowerId = followerId, FolloweeId = followeeId, CreatedAt = DateTime.UtcNow });
             await _db.SaveChangesAsync(ct);
             await _outbox.EmitAsync(
-                followerId, "user", "blog.user.followed", "blog.user.followed",
+                followeeId, "user", "blog.user.followed", "blog.user.followed",
                 new { followerId, followeeId }, ct: ct);
             return true;
         }

@@ -54,6 +54,21 @@ builder.Services.AddApiPilotPagination();
 builder.Services.AddDataProtection(); // required by AddApiPilotCsrf's DataProtectionCsrfTokenSigner
 builder.Services.AddApiPilotCsrf();
 builder.Services.AddApiPilotCookies();
+builder.Services.AddCors(options =>
+{
+    // S30: /api/v1/external/* — browser origins restricted to EXTERNAL_CORS_ALLOWED_ORIGINS.
+    // Server-to-server clients (no Origin header) are unaffected.
+    options.AddPolicy("ExternalApi", policy =>
+    {
+        var origins = (Environment.GetEnvironmentVariable("EXTERNAL_CORS_ALLOWED_ORIGINS") ?? string.Empty)
+            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (origins.Length > 0)
+        {
+            policy.WithOrigins(origins).AllowAnyHeader().AllowAnyMethod();
+        }
+        // No origins configured → policy exists but grants nothing (secure default).
+    });
+});
 builder.Services.AddApiPilotOriginPolicy(options =>
 {
     options.Enabled = true;
@@ -272,6 +287,7 @@ builder.Services.AddScoped<BlogService.Infrastructure.Services.ApiKeyService>();
 builder.Services.AddScoped<BlogService.Infrastructure.Services.IdempotencyService>();
 builder.Services.AddScoped<BlogService.Infrastructure.Services.MediaService>();
 builder.Services.AddScoped<BlogService.Infrastructure.Services.ImageKitService>();
+builder.Services.AddScoped<BlogService.Infrastructure.Services.ApiKeyRateLimitService>();
 builder.Services.AddScoped<BlogService.API.Security.IApiKeyContext,
                            BlogService.API.Security.ApiKeyContextAccessor>();
 builder.Services.AddSingleton<BlogService.Application.Interfaces.IContentSanitizer,
@@ -314,6 +330,14 @@ builder.Services.AddHttpClient("imagekit-api", client =>
     client.Timeout = TimeSpan.FromSeconds(30);
 })
 .AddResilientHandler("imagekit-api");
+
+// Named HttpClient for risk-service (S30 abuse escalation events)
+var riskServiceUrl = Environment.GetEnvironmentVariable("RISK_SERVICE_URL") ?? "http://localhost:5100";
+builder.Services.AddHttpClient("risk-service", client =>
+{
+    client.BaseAddress = new Uri(riskServiceUrl);
+    client.Timeout = TimeSpan.FromSeconds(5);
+});
 
 builder.Services.AddSingleton<IRedisConnectionManager, RedisConnectionManager>();
 builder.Services.AddSingleton<IRedisStartupVerifier, RedisStartupVerifier>();
@@ -500,6 +524,8 @@ app.UseHttpsRedirection();
 app.UseMiddleware<BlogService.API.Middleware.RateLimitingMiddleware>();
 app.UseAuthentication();
 app.UseAuthorization();
+app.UseMiddleware<BlogService.API.Middleware.ExternalRateLimitMiddleware>();
+app.UseCors();
 
 if (!isDevelopment)
 {

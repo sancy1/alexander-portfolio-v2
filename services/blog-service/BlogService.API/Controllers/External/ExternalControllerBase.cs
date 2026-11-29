@@ -5,6 +5,7 @@
 using BlogService.API.Security;
 using BlogService.Infrastructure.Services;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Cors;
 using Microsoft.AspNetCore.Mvc;
 
 namespace BlogService.API.Controllers.External;
@@ -12,6 +13,7 @@ namespace BlogService.API.Controllers.External;
 [ApiController]
 [Route("api/v1/external")]
 [Authorize(Policy = "ExternalApi")]
+[EnableCors("ExternalApi")]
 [Produces("application/json")]
 public abstract class ExternalControllerBase : ControllerBase
 {

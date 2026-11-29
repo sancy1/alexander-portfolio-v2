@@ -287,6 +287,17 @@ public sealed class ApiKeyService
         return true;
     }
 
+    /// <summary>Admin: set a key's rate-limit tier (free|standard|trusted).</summary>
+    public async Task<bool> SetRateLimitTierAsync(Guid keyId, string tier, CancellationToken ct = default)
+    {
+        var key = await _db.ApiKeys.FirstOrDefaultAsync(k => k.Id == keyId, ct);
+        if (key is null) return false;
+        key.RateLimitTier = tier;
+        key.UpdatedAt = DateTime.UtcNow;
+        await _db.SaveChangesAsync(ct);
+        return true;
+    }
+
     /// <summary>Add a CIDR allowlist rule to a key (owner or admin).</summary>
     public async Task<bool> AddIpRuleAsync(Guid keyId, Guid actorId, bool isAdmin, string cidr, CancellationToken ct = default)
     {

@@ -142,4 +142,20 @@ public sealed class ApiKeysController : ControllerBase
         var ok = await _keys.RemoveIpRuleAsync(id, ruleId, UserId, _auth.Current.IsAdmin, ct);
         return ok ? NoContent() : NotFound();
     }
+
+    /// <summary>Admin: set a key's rate-limit tier (free|standard|trusted) — S30.</summary>
+    [HttpPut("{id:guid}/tier")]
+    [Authorize(Policy = "Admin")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> SetTier(Guid id, [FromBody] SetTierRequest request, CancellationToken ct)
+    {
+        if (!ApiKeyRateLimitService.Tiers.ContainsKey(request.Tier ?? string.Empty))
+            return BadRequest(new { error = "tier must be free|standard|trusted" });
+        var ok = await _keys.SetRateLimitTierAsync(id, request.Tier!, ct);
+        return ok ? Ok(new { id, rateLimitTier = request.Tier }) : NotFound();
+    }
+
+    public sealed record SetTierRequest(string? Tier);
 }

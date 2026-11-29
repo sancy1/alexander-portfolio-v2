@@ -10,7 +10,18 @@ from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.v1.dependencies.auth import AuthUser
-from app.api.v1.routes import admin, automations, byok, custom_models, health, jobs, outbox, usage
+from app.api.v1.routes import (
+    admin,
+    assist,
+    automations,
+    byok,
+    custom_models,
+    health,
+    jobs,
+    outbox,
+    prompts,
+    usage,
+)
 from app.api.v1.routes.admin import _require_admin as _admin_user
 from app.core.config import get_settings
 from app.core.logging import configure_logging, get_logger
@@ -85,6 +96,8 @@ app.include_router(usage.router)
 app.include_router(jobs.router)
 app.include_router(automations.router)
 app.include_router(admin.router)
+app.include_router(assist.router)
+app.include_router(prompts.router)
 
 
 @app.get("/api/v1/ai/metrics")

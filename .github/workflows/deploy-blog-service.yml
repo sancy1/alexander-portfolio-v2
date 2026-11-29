@@ -14,8 +14,6 @@ env:
 
 jobs:
   build-and-deploy:
-    # TEMPORARILY DISABLED - Remove this line when blog service is ready
-    if: false
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

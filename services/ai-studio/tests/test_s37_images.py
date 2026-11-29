@@ -13,7 +13,7 @@ os.environ["JWT_SECRET"] = "test-secret-key-that-is-at-least-32-chars-long!!"
 os.environ["INTER_SERVICE_API_KEY"] = "test-api-key"
 os.environ["IMAGE_PROVIDER"] = "fake"
 
-from app.application.image_service import (  # noqa: E402
+from app.application.image_service import (
     FakeImageProvider,
     ImageService,
     ImageServiceError,
@@ -100,9 +100,8 @@ async def test_generate_provider_failure_marks_failed():
     with patch(
         "app.application.image_service.FakeImageProvider.generate",
         new=AsyncMock(side_effect=RuntimeError("boom")),
-    ):
-        with pytest.raises(ImageServiceError) as exc:
-            await svc.generate(uuid.uuid4(), "a cat")
+    ), pytest.raises(ImageServiceError) as exc:
+        await svc.generate(uuid.uuid4(), "a cat")
     assert exc.value.code == "GENERATION_FAILED"
     session.commit.assert_awaited()  # failed row still committed
 
@@ -197,7 +196,6 @@ async def test_attach_blog_failure_raises():
     with patch(
         "app.infrastructure.blog_client.BlogClient.import_media",
         new=AsyncMock(side_effect=RuntimeError("blog down")),
-    ):
-        with pytest.raises(ImageServiceError) as exc:
-            await svc.attach(row["id"], uuid.uuid4())
+    ), pytest.raises(ImageServiceError) as exc:
+        await svc.attach(row["id"], uuid.uuid4())
     assert exc.value.code == "BLOG_IMPORT_FAILED"

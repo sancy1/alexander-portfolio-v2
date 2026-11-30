@@ -12,7 +12,7 @@ from app.infrastructure.providers.base import Completion
 
 
 def _unit_vector(seed: str, dims: int) -> list[float]:
-    """Deterministic pseudo-embedding: hashed token buckets, L2-normalised."""
+    """Deterministic pseudo-embedding built from hashed word buckets, unit-normalised."""
     vec = [0.0] * dims
     for token in seed.lower().split():
         h = hashlib.sha256(token.encode()).digest()

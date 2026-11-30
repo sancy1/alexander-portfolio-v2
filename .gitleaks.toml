@@ -7,7 +7,14 @@ useDefault = true
 # was committed in 39174fd and later replaced with a placeholder. The key must be
 # rotated in the ImageKit dashboard; this allowlist only suppresses the historical
 # finding so CI stays green. It is scoped to that single commit and file path.
-[allowlist]
+[[allowlists]]
 description = "Rotated ImageKit key in historical env example"
 commits = ["39174fdaf15ca2e8bf17a6c93bdbfe97dddcbc3d"]
 paths = ['''deploy/oracle/env-files/landing-page-service\.env\.example''']
+
+# False positive: the word "token" in a docstring of the deterministic fake
+# embedding provider tripped the generic-api-key rule. No secret is present.
+[[allowlists]]
+description = "gitleaks false positive on fake provider docstring"
+commits = ["320b0661e2cd82cb3c4e7e0ce0775a00db4295bd"]
+paths = ['''services/ai-search-service/app/infrastructure/providers/fake\.py''']

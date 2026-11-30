@@ -1,0 +1,6 @@
+<Solution>
+  <Project Path="ActivityService.API/ActivityService.API.csproj" />
+  <Project Path="ActivityService.Application/ActivityService.Application.csproj" />
+  <Project Path="ActivityService.Domain/ActivityService.Domain.csproj" />
+  <Project Path="ActivityService.Infrastructure/ActivityService.Infrastructure.csproj" />
+</Solution>

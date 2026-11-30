@@ -158,6 +158,55 @@ services:
         value: "true"
 
   - type: web
+    name: activity-service
+    runtime: docker
+    repo: https://github.com/sancy1/alexander-portfolio-v2
+    branch: main
+    dockerfilePath: ./services/activity-service/Dockerfile
+    dockerContext: ./services/activity-service
+    envVars:
+      - key: ASPNETCORE_ENVIRONMENT
+        value: Production
+      - key: DATABASE_URL
+        sync: false
+      - key: JWT_SECRET
+        sync: false           # HS256 fallback during JWKS migration
+      - key: JWKS_URL
+        value: https://alexander-portfolio-authservice.onrender.com/.well-known/jwks.json
+      - key: JWT_ISSUER
+        value: auth-service
+      - key: JWT_AUDIENCE
+        value: portfolio-api
+      - key: INTER_SERVICE_API_KEY
+        sync: false
+      - key: AUTH_SERVICE_API_KEY
+        sync: false
+      - key: BLOG_SERVICE_API_KEY
+        sync: false
+      - key: RECORD_SERVICE_API_KEY
+        sync: false
+      - key: AI_STUDIO_API_KEY
+        sync: false
+      - key: AUTH_SERVICE_URL
+        sync: false
+      - key: BLOG_SERVICE_URL
+        sync: false
+      - key: RECORD_SERVICE_URL
+        sync: false
+      - key: AI_STUDIO_URL
+        sync: false
+      - key: REDIS_HOST
+        sync: false
+      - key: REDIS_PASSWORD
+        sync: false
+      - key: CORS_ALLOWED_ORIGINS
+        sync: false
+      - key: FORWARDED_HEADERS_KNOWN_PROXIES
+        sync: false
+      - key: ENABLE_SWAGGER
+        value: "false"
+
+  - type: web
     name: ai-search-service
     runtime: docker
     repo: https://github.com/sancy1/alexander-portfolio-v2

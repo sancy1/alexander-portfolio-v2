@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.dependencies.auth import AuthUser, get_current_user
@@ -166,3 +167,66 @@ async def style_reset(
     session: AsyncSession = Depends(get_session),
 ):
     await StyleProfileService(session).reset(user.user_id)
+
+
+# ---- model catalog (Settings > AI Studio dropdowns) ----
+
+
+@router.get("/models")
+async def list_models(
+    user: AuthUser = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session),
+):
+    """Platform + user-supplied models grouped by role, for settings dropdowns."""
+    platform = (
+        (
+            await session.execute(
+                text(
+                    """
+                    SELECT m.model_name, m.role, m.context_window, m.priority,
+                           p.name AS provider, p.adapter
+                    FROM ai_studio.ai_models m
+                    JOIN ai_studio.ai_providers p ON p.id = m.provider_id
+                    WHERE m.enabled AND p.enabled AND m.visibility = 'platform'
+                    ORDER BY m.role, m.priority
+                    """
+                )
+            )
+        )
+        .mappings()
+        .all()
+    )
+    custom = (
+        (
+            await session.execute(
+                text(
+                    """
+                    SELECT m.model_name, m.role, m.context_window, m.priority,
+                           p.name AS provider, p.adapter
+                    FROM ai_studio.user_ai_models m
+                    JOIN ai_studio.user_ai_providers p ON p.id = m.user_provider_id
+                    WHERE m.user_id = :u AND m.enabled AND p.status = 'active'
+                    ORDER BY m.role, m.priority
+                    """
+                ),
+                {"u": user.user_id},
+            )
+        )
+        .mappings()
+        .all()
+    )
+
+    def _row(r) -> dict:
+        return {
+            "model": r["model_name"],
+            "provider": r["provider"],
+            "role": r["role"],
+            "contextWindow": r["context_window"],
+            "priority": r["priority"],
+            "adapter": r["adapter"],
+        }
+
+    return {
+        "platform": [_row(r) for r in platform],
+        "custom": [_row(r) for r in custom],
+    }

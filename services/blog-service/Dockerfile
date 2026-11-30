@@ -16,6 +16,7 @@ RUN dotnet publish BlogService.API/BlogService.API.csproj -c Release -o /app/pub
 FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS runtime
 WORKDIR /app
 COPY --from=build /app/publish .
+USER $APP_UID
 
 ENV ASPNETCORE_URLS=http://+:5293
 EXPOSE 5293

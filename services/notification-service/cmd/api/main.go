@@ -26,6 +26,7 @@ import (
 	"github.com/sancy1/alexander-portfolio-v2/services/notification-service/internal/config"
 	"github.com/sancy1/alexander-portfolio-v2/services/notification-service/internal/infrastructure/cache"
 	"github.com/sancy1/alexander-portfolio-v2/services/notification-service/internal/infrastructure/database"
+	"github.com/sancy1/alexander-portfolio-v2/services/notification-service/internal/infrastructure/email"
 	"github.com/sancy1/alexander-portfolio-v2/services/notification-service/internal/infrastructure/repositories"
 	"github.com/sancy1/alexander-portfolio-v2/services/notification-service/internal/server"
 	"github.com/sancy1/alexander-portfolio-v2/services/notification-service/pkg/logger"
@@ -131,7 +132,7 @@ func main() {
 	}
 
 	// Configure services to poll - easily extensible by adding new service configs
-	services := []workers.ServiceConfig{
+	serviceConfigs := []workers.ServiceConfig{
 		{
 			Name:       "auth-service",
 			URL:        getEnvOrDefault("AUTH_SERVICE_URL", cfg.AuthService.URL),
@@ -155,8 +156,33 @@ func main() {
 		},
 	}
 
+	// Newsletter email pipeline (blog.newsletter.* → SMTP/SES). Degrades to a
+	// no-op sender when EMAIL_SMTP_HOST/EMAIL_FROM are unset — in-app
+	// notifications are unaffected.
+	emailSender := email.NewSender(email.Config{
+		Host:     getEnvOrDefault("EMAIL_SMTP_HOST", ""),
+		Port:     envIntOrDefault("EMAIL_SMTP_PORT", 587),
+		Username: getEnvOrDefault("EMAIL_SMTP_USERNAME", ""),
+		Password: getEnvOrDefault("EMAIL_SMTP_PASSWORD", ""),
+		From:     getEnvOrDefault("EMAIL_FROM", ""),
+		FromName: getEnvOrDefault("EMAIL_FROM_NAME", "Alexander"),
+	})
+	blogServiceURL := getEnvOrDefault("BLOG_SERVICE_URL", "http://localhost:5290")
+	newsletterEmail := services.NewNewsletterEmailHandler(
+		emailSender,
+		blogServiceURL,
+		apiKey,
+		getEnvOrDefault("PUBLIC_BASE_URL", blogServiceURL),
+	)
+	if emailSender.Enabled() {
+		logger.Info("Newsletter email sender enabled (SMTP/SES)",
+			zap.String("host", getEnvOrDefault("EMAIL_SMTP_HOST", "")))
+	} else {
+		logger.Info("Newsletter email sender disabled — set EMAIL_SMTP_* + EMAIL_FROM to enable")
+	}
+
 	// Start generic ingestor for each enabled service
-	for _, svc := range services {
+	for _, svc := range serviceConfigs {
 		if svc.Enabled && inboxRepo != nil {
 			ingestor := workers.NewGenericOutboxIngestorService(
 				inboxRepo,
@@ -166,6 +192,9 @@ func main() {
 				10*time.Second, // Poll every 10 seconds
 				20,            // Batch size
 			)
+			if svc.Name == "blog-service" {
+				ingestor.SetNewsletterHandler(newsletterEmail)
+			}
 			go ingestor.Start(ctx)
 			logger.Info("Generic outbox ingestor service started",
 				zap.String("service", svc.Name),
@@ -238,6 +267,17 @@ func main() {
 func getEnvOrDefault(key, defaultValue string) string {
 	if value := os.Getenv(key); value != "" {
 		return value
+	}
+	return defaultValue
+}
+
+// envIntOrDefault returns the env var as int, or defaultValue when unset/invalid.
+func envIntOrDefault(key string, defaultValue int) int {
+	if v := os.Getenv(key); v != "" {
+		var n int
+		if _, err := fmt.Sscanf(v, "%d", &n); err == nil && n > 0 {
+			return n
+		}
 	}
 	return defaultValue
 }

@@ -129,6 +129,8 @@ services:
         sync: false
       - key: ANTHROPIC_API_KEY
         sync: false
+      - key: AI_RUN_WORKERS
+        value: "false"   # workers run in the dedicated ai-studio-workers service
 
   # S45: background workers as separate Render services (v2.1 X-15)
   - type: worker
@@ -152,3 +154,5 @@ services:
         sync: false
       - key: ANTHROPIC_API_KEY
         sync: false
+      - key: AI_RUN_WORKERS
+        value: "true"

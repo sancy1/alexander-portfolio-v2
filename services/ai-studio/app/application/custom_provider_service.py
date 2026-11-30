@@ -19,6 +19,12 @@ from app.infrastructure.providers.openai_compat import OpenAICompatProvider
 logger = structlog.get_logger("custom_provider_service")
 
 ALLOWED_ADAPTERS = {"openai-compatible", "fake"}
+ALLOWED_ROLES = {"primary", "secondary", "fallback", "image"}
+
+
+def _check_role(role: str) -> None:
+    if role not in ALLOWED_ROLES:
+        raise ByokError("INVALID_ROLE", f"role must be one of {sorted(ALLOWED_ROLES)}", 422)
 
 
 @dataclass
@@ -189,6 +195,7 @@ class CustomProviderService:
         context_window: int = 8192,
         model_kwargs: dict | None = None,
     ) -> ModelView:
+        _check_role(role)
         provider = await self._get_provider(user_id, provider_id)
         existing = await self._session.execute(
             select(UserAIModel).where(
@@ -238,6 +245,8 @@ class CustomProviderService:
         row, pname = await self._get_model(user_id, model_id)
         for k in ("role", "priority", "context_window", "model_kwargs", "enabled"):
             if k in fields and fields[k] is not None:
+                if k == "role":
+                    _check_role(fields[k])
                 setattr(row, k, fields[k])
         row.updated_at = datetime.now(UTC)
         await self._session.commit()

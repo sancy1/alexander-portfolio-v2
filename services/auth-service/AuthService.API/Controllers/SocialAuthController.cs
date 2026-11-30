@@ -95,6 +95,28 @@ public class SocialAuthController : ControllerBase
     }
 
     /// <summary>
+    /// Resolves the OAuth callback URL. In production the URL MUST come from
+    /// configuration — deriving it from Request.Host would let an attacker
+    /// control redirect_uri via the Host header (auth-code interception).
+    /// Returns null when unconfigured in production.
+    /// </summary>
+    private string? ResolveCallbackUrl(string envVarName, string callbackPath)
+    {
+        var configured = Environment.GetEnvironmentVariable(envVarName);
+        if (!string.IsNullOrEmpty(configured))
+        {
+            return configured;
+        }
+
+        if (_environment.IsProduction())
+        {
+            return null;
+        }
+
+        return $"{Request.Scheme}://{Request.Host}{callbackPath}";
+    }
+
+    /// <summary>
     /// Validates the OAuth callback state against the state cookie.
     /// </summary>
     private bool ValidateOAuthState(string? state)
@@ -116,11 +138,10 @@ public class SocialAuthController : ControllerBase
     [HttpGet("google/login")]
     public IActionResult GoogleLogin()
     {
-        var redirectUrl = Environment.GetEnvironmentVariable("GOOGLE_CALLBACK_URL");
-
-        if (string.IsNullOrEmpty(redirectUrl))
+        var redirectUrl = ResolveCallbackUrl("GOOGLE_CALLBACK_URL", "/api/v1/auth/google/callback");
+        if (redirectUrl is null)
         {
-            redirectUrl = $"{Request.Scheme}://{Request.Host}/api/v1/auth/google/callback";
+            return StatusCode(500, new { error = "OAuth is not configured" });
         }
 
         var clientId = Environment.GetEnvironmentVariable("GOOGLE_CLIENT_ID");
@@ -161,11 +182,10 @@ public class SocialAuthController : ControllerBase
         var clientId = Environment.GetEnvironmentVariable("GOOGLE_CLIENT_ID");
         var clientSecret = Environment.GetEnvironmentVariable("GOOGLE_CLIENT_SECRET");
 
-        var redirectUrl = Environment.GetEnvironmentVariable("GOOGLE_CALLBACK_URL");
-
-        if (string.IsNullOrEmpty(redirectUrl))
+        var redirectUrl = ResolveCallbackUrl("GOOGLE_CALLBACK_URL", "/api/v1/auth/google/callback");
+        if (redirectUrl is null)
         {
-            redirectUrl = $"{Request.Scheme}://{Request.Host}/api/v1/auth/google/callback";
+            return BadRequest(new { error = "OAuth is not configured" });
         }
 
         // Exchange code for access token
@@ -256,11 +276,10 @@ public class SocialAuthController : ControllerBase
     [HttpGet("github/login")]
     public IActionResult GitHubLogin()
     {
-        var redirectUrl = Environment.GetEnvironmentVariable("GITHUB_CALLBACK_URL");
-
-        if (string.IsNullOrEmpty(redirectUrl))
+        var redirectUrl = ResolveCallbackUrl("GITHUB_CALLBACK_URL", "/api/v1/auth/github/callback");
+        if (redirectUrl is null)
         {
-            redirectUrl = $"{Request.Scheme}://{Request.Host}/api/v1/auth/github/callback";
+            return StatusCode(500, new { error = "OAuth is not configured" });
         }
 
         var clientId = Environment.GetEnvironmentVariable("GITHUB_CLIENT_ID");
@@ -294,11 +313,10 @@ public class SocialAuthController : ControllerBase
         var clientId = Environment.GetEnvironmentVariable("GITHUB_CLIENT_ID");
         var clientSecret = Environment.GetEnvironmentVariable("GITHUB_CLIENT_SECRET");
 
-        var redirectUrl = Environment.GetEnvironmentVariable("GITHUB_CALLBACK_URL");
-
-        if (string.IsNullOrEmpty(redirectUrl))
+        var redirectUrl = ResolveCallbackUrl("GITHUB_CALLBACK_URL", "/api/v1/auth/github/callback");
+        if (redirectUrl is null)
         {
-            redirectUrl = $"{Request.Scheme}://{Request.Host}/api/v1/auth/github/callback";
+            return BadRequest(new { error = "OAuth is not configured" });
         }
 
         // Exchange code for access token via JSON payload request

@@ -11,6 +11,7 @@ Layers, applied to every outbound fetch and every redirect hop:
 
 Redirects are re-validated hop-by-hop by the caller (max 3 hops).
 """
+
 from __future__ import annotations
 
 import ipaddress
@@ -57,6 +58,8 @@ def check_url_safe(url: str) -> str:
         raise SsrfError("blocked hostname")
     if parsed.username or parsed.password:
         raise SsrfError("credentials in URL not allowed")
+    if parsed.port not in (None, 443):
+        raise SsrfError("only port 443 is allowed")
     try:
         ip = ipaddress.ip_address(host)
         if not _is_public_ip(ip):

@@ -77,10 +77,11 @@ func (c *RedisConfig) Addr() string {
 }
 
 type JWTConfig struct {
-	Secret   string `mapstructure:"secret"`
-	Issuer   string `mapstructure:"issuer"`
-	Audience string `mapstructure:"audience"`
-	JWKSURL  string `mapstructure:"jwks_url"` // S42: RS256 verification via JWKS; empty = HS256 only
+	Secret      string `mapstructure:"secret"`
+	Issuer      string `mapstructure:"issuer"`
+	Audience    string `mapstructure:"audience"`
+	JWKSURL     string `mapstructure:"jwks_url"`     // S42: RS256 verification via JWKS; empty = HS256 only
+	AllowHS256  bool   `mapstructure:"allow_hs256"`  // JWT_ALLOW_HS256=false sunsets the shared-secret path
 }
 
 type AppConfig struct {
@@ -176,6 +177,7 @@ func setDefaults() {
 	viper.SetDefault("jwt.issuer", "auth-service")
 	viper.SetDefault("jwt.audience", "portfolio-api")
 	viper.SetDefault("jwt.jwks_url", "")
+	viper.SetDefault("jwt.allow_hs256", true)
 	viper.SetDefault("swagger.admin_user", "admin")
 	// REMOVED: viper.SetDefault("swagger.admin_password", "swagger-secure-password-2026")
 	// Security: No default password - must be explicitly configured via SWAGGER_ADMIN_PASSWORD env var
@@ -199,6 +201,7 @@ func bindViperExplicitKeys() {
 	_ = viper.BindEnv("jwt.issuer", "JWT_ISSUER")
 	_ = viper.BindEnv("jwt.audience", "JWT_AUDIENCE")
 	_ = viper.BindEnv("jwt.jwks_url", "JWKS_URL")
+	_ = viper.BindEnv("jwt.allow_hs256", "JWT_ALLOW_HS256")
 	_ = viper.BindEnv("DATABASE_URL")
 	_ = viper.BindEnv("DB_HOST")
 	_ = viper.BindEnv("DB_PORT")
@@ -257,6 +260,9 @@ func bindEnvOverrides(cfg *Config) {
 	}
 	if jwks := viper.GetString("JWKS_URL"); jwks != "" {
 		cfg.JWT.JWKSURL = jwks
+	}
+	if allowHS256 := viper.GetString("JWT_ALLOW_HS256"); allowHS256 != "" {
+		cfg.JWT.AllowHS256 = strings.EqualFold(allowHS256, "true") || allowHS256 == "1"
 	}
 	if dbURL := viper.GetString("DATABASE_URL"); dbURL != "" {
 		cfg.Database.DatabaseURL = dbURL

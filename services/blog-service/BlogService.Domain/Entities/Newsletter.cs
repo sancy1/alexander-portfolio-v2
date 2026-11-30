@@ -12,6 +12,7 @@ public sealed class NewsletterSubscription
     public Guid? UserId { get; set; }          // linked when subscribed by a member
     public bool Confirmed { get; set; }
     public string? ConfirmToken { get; set; }  // single-use-ish; cleared on confirm
+    public string? UnsubscribeToken { get; set; } // long-lived token for unsubscribe links (CAN-SPAM/GDPR)
     public DateTime CreatedAt { get; set; }
     public DateTime? UnsubscribedAt { get; set; }
 }

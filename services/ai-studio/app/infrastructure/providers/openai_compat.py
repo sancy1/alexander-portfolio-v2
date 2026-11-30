@@ -21,9 +21,29 @@ class OpenAICompatProvider:
     ) -> None:
         self._base_url = base_url.rstrip("/")
         self._api_key = api_key
-        self._client = httpx.AsyncClient(base_url=self._base_url, timeout=timeout)
+        self._client = httpx.AsyncClient(
+            base_url=self._base_url,
+            timeout=timeout,
+            event_hooks={"request": [self._ssrf_guard]},
+        )
         # Rough fallback: ~4 chars/token
         self._context_windows: dict[str, int] = {}
+
+    @staticmethod
+    async def _ssrf_guard(request: httpx.Request) -> None:
+        """Re-validate the target URL immediately before every request.
+
+        Custom provider base_urls are user-supplied; registration-time DNS
+        checks alone leave a rebinding TOCTOU window. Re-resolving here
+        narrows it to the check→connect gap (residual risk documented in
+        app/core/ssrf.py — full pinning requires a custom transport).
+        """
+        from app.core.ssrf import SsrfError, resolve_and_check
+
+        try:
+            resolve_and_check(str(request.url))
+        except SsrfError as exc:
+            raise httpx.RequestError(str(exc), request=request) from exc
 
     def _headers(self, api_key: str | None = None) -> dict[str, str]:
         key = api_key or self._api_key

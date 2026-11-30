@@ -16,6 +16,7 @@ RUN dotnet publish LandingPageService.API/LandingPageService.API.csproj -c Relea
 FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS runtime
 WORKDIR /app
 COPY --from=build /app/publish .
+USER $APP_UID
 
 ENV ASPNETCORE_URLS=http://+:5294
 EXPOSE 5294

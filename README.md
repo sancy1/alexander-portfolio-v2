@@ -1,14 +1,15 @@
 <div align="center">
 
-# 🔐 Alexander Portfolio — Auth + Landing Page + Notification Service Stack
+# 🔐 Alexander Portfolio — Full Microservices Stack
 
 ![.NET](https://img.shields.io/badge/.NET-10-512BD4?style=for-the-badge&logo=dotnet&logoColor=white)
 ![Go](https://img.shields.io/badge/Go-1.22%2B-00ADD8?style=for-the-badge&logo=go&logoColor=white)
+![Python](https://img.shields.io/badge/Python-3.11-3776AB?style=for-the-badge&logo=python&logoColor=white)
 ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-4169E1?style=for-the-badge&logo=postgresql&logoColor=white)
 ![Redis](https://img.shields.io/badge/Redis-7.0-DC382D?style=for-the-badge&logo=redis&logoColor=white)
-![JWT](https://img.shields.io/badge/JWT-Bearer-000000?style=for-the-badge&logo=jsonwebtokens&logoColor=white)
+![JWT](https://img.shields.io/badge/JWT-RS256%2FHS256-000000?style=for-the-badge&logo=jsonwebtokens&logoColor=white)
 
-### 🚀 Current app state: transactional outbox + HTTP polling across auth-service, landing-page-service and notification-service
+### 🚀 Services: auth-service · landing-page-service · blog-service · ai-studio (+workers) · risk-service · notification-service · api-gateway
 
 </div>
 
@@ -82,12 +83,35 @@
 │  • transactional outbox writes                             │
 │  • internal /api/v1/outbox endpoints (X-Api-Key)           │
 ├────────────────────────────────────────────────────────────┤
+│              Blog Service (.NET 10)                        │
+│                                                            │
+│  • Blog posts, scheduling, drafts, SEO                      │
+│  • JWT + role policies (Admin/Author/OwnerOnly)            │
+│  • Security headers middleware, per-IP+path rate limits    │
+│  • transactional outbox writes                             │
+├────────────────────────────────────────────────────────────┤
+│              AI Studio (Python/FastAPI) + Workers          │
+│                                                            │
+│  • LLM generation jobs, BYOK (AES-256-GCM envelope)        │
+│  • Model router w/ circuit breakers + cooldowns            │
+│  • SSRF-guarded custom providers, per-user rate limits     │
+│  • background workers run as a separate service            │
+├────────────────────────────────────────────────────────────┤
+│              Risk Service (.NET 10)                        │
+│                                                            │
+│  • Internal abuse/risk decisions, review cases, incidents  │
+│  • X-Api-Key only (per-consumer keys, fail-closed)         │
+├────────────────────────────────────────────────────────────┤
 │                 Notification Service (Go Gin)              │
 │                                                            │
 │  • REST notification APIs                                  │
 │  • WebSocket real-time delivery                            │
 │  • inbox deduplication                                     │
 │  • polls auth + landing-page outboxes via HTTP             │
+├────────────────────────────────────────────────────────────┤
+│                 API Gateway (nginx)                        │
+│                                                            │
+│  • Reverse proxy, X-Gateway-Secret injection, XFF passthrough│
 ├────────────────────────────────────────────────────────────┤
 │                    Shared Data Stores                      │
 │                                                            │
@@ -145,27 +169,55 @@ dotnet run --project LandingPageService.API   # http://localhost:5287
 cd ../notification-service
 go mod download
 go run ./cmd/api                              # http://localhost:8081
+
+# --- Blog Service (.NET 10) ---
+cd ../blog-service
+dotnet restore
+cd BlogService.API && dotnet run               # http://localhost:5293
+
+# --- Risk Service (.NET 10) ---
+cd ../../risk-service
+dotnet restore
+cd RiskService.API && dotnet run               # http://localhost:5292
+
+# --- AI Studio (Python) ---
+cd ../../ai-studio
+python -m venv .venv && .venv\Scripts\activate   # or: source .venv/bin/activate
+pip install -r requirements.txt
+alembic upgrade head
+uvicorn app.main:app --port 5291               # http://localhost:5291
+# Workers (separate process/service):
+python -m workers.run_all
 ```
 
 ---
 
 ## ⚙️ Configuration
 
-Each service reads its own `.env` (loaded at startup). The three files share `JWT_SECRET`, `JWT_ISSUER`, `JWT_AUDIENCE`, `DATABASE_URL`, `REDIS_*` and `INTER_SERVICE_API_KEY` — keep them in sync.
+Each service reads its own `.env` (loaded at startup). The `.env` files share `JWT_SECRET`, `JWT_ISSUER`, `JWT_AUDIENCE`, `DATABASE_URL`, `REDIS_*`, `INTER_SERVICE_API_KEY` and `JWKS_URL` — keep them in sync.
+
+> 📋 **Full per-service env checklist:** see [`docs/REQUIRED_ENV.md`](docs/REQUIRED_ENV.md) — every required/optional variable, including the new `JWKS_URL`, `JWT_ALLOW_HS256`, `JWT_RSA_PRIVATE_KEY`, `AI_RUN_WORKERS`, `GOOGLE_CALLBACK_URL`/`GITHUB_CALLBACK_URL` (required in production), and gateway vars.
+>
+> 📌 **AI Blog & Newsletter status:** see [`docs/AI_BLOG_NEWSLETTER_STATUS.md`](docs/AI_BLOG_NEWSLETTER_STATUS.md) — backend complete; remaining work is env keys (AWS SES), one EF migration, and frontend UI.
 
 | Service | `.env` location | Port |
 | ------- | --------------- | ---- |
 | Auth | `services/auth-service/AuthService.API/.env` | 5000 |
 | Landing Page | `services/landing-page-service/LandingPageService.API/.env` | 5287 |
+| Blog | `services/blog-service/BlogService.API/.env` | 5293 |
+| Risk | `services/risk-service/RiskService.API/.env` | 5292 |
+| AI Studio | `services/ai-studio/.env` | 5291 |
 | Notification | `services/notification-service/.env` | 8081 |
 
-Key variables (all three services):
+Key variables (all services):
 
 ```env
 DATABASE_URL=postgresql://user:pass@host:5432/db?sslmode=require
 JWT_SECRET=<64-char hex secret, shared>
 JWT_ISSUER=auth-service
 JWT_AUDIENCE=portfolio-api
+JWKS_URL=https://<auth-service-host>/.well-known/jwks.json   # RS256 verification
+# JWT_ALLOW_HS256=false   # sunset HS256 once all tokens are RS256
 REDIS_HOST=...
 REDIS_PORT=...
 REDIS_USER=default
@@ -173,6 +225,23 @@ REDIS_PASSWORD=...
 INTER_SERVICE_API_KEY=<shared secret for X-Api-Key>
 NOTIFICATION_SERVICE_URL=http://localhost:8081
 AUTH_SERVICE_URL=http://localhost:5000
+```
+
+Auth-service-only additions:
+
+```env
+JWT_RSA_PRIVATE_KEY=<PEM or base64-PEM RSA key>   # enables RS256 signing + JWKS
+GOOGLE_CALLBACK_URL=https://<host>/api/v1/auth/google/callback   # REQUIRED in prod
+GITHUB_CALLBACK_URL=https://<host>/api/v1/auth/github/callback   # REQUIRED in prod
+GATEWAY_SECRET=<shared secret for X-Gateway-Secret>
+```
+
+AI Studio additions:
+
+```env
+AI_RUN_WORKERS=false        # web service; true on the dedicated worker service
+BYOK_MASTER_KEY=<64-hex chars>   # openssl rand -hex 32
+OPENAI_API_KEY= / ANTHROPIC_API_KEY= / GROQ_API_KEY=
 ```
 
 Landing-page-specific:
@@ -285,8 +354,9 @@ Public content endpoints (no auth) and admin-gated management endpoints (JWT + `
 ```json
 {
   "header": {
-    "alg": "HS256",
-    "typ": "JWT"
+    "alg": "RS256",
+    "typ": "JWT",
+    "kid": "auth-rsa-1"
   },
   "payload": {
     "nameidentifier": "admin-id",
@@ -298,6 +368,8 @@ Public content endpoints (no auth) and admin-gated management endpoints (JWT + `
   }
 }
 ```
+
+Tokens are issued as **RS256** when `JWT_RSA_PRIVATE_KEY` is configured on auth-service (public keys served at `/.well-known/jwks.json`); consumers verify via `JWKS_URL`. **HS256** (shared `JWT_SECRET`) remains as a migration fallback until `JWT_ALLOW_HS256=false` is set everywhere.
 
 ---
 
@@ -541,6 +613,19 @@ The stack was audited and hardened. Key controls now in place:
 | Control | Where | Notes |
 | ------- | ----- | ----- |
 | JWT fail-fast | All .NET services | `JWT_SECRET` >= 32 chars required at startup |
+| Asymmetric JWT (RS256) | All services | JWKS verification; HS256 sunset via `JWT_ALLOW_HS256=false` |
+| OAuth redirect fail-closed | auth-service | `GOOGLE/GITHUB_CALLBACK_URL` required in prod — no Host-header fallback |
+| 🤖 Conversational brief | ai-studio | `POST /api/v1/ai/assist/blog-brief` — free-text idea → structured brief → optional direct job + cover image |
+| 🖼️ Image model routing | ai-studio | `role="image"` on custom/platform models; resolution: user image model → BYOK OpenAI key → platform image model → env |
+| 📬 Newsletter events | blog-service | subscribe/confirm/unsubscribe/campaign emit outbox events for notification-service email channel |
+| Per-user rate limiting | ai-studio | JWT-sub keyed sliding window (`AI_RATE_LIMIT_PER_MIN`) |
+| SSRF guard | ai-studio | DNS resolution + per-request re-validation; port 443 only |
+| Security headers + HSTS | All services | nosniff, DENY, no-referrer, CSP `default-src 'none'`, HSTS |
+| Non-root containers | All Dockerfiles | `USER` set; `.dockerignore` excludes `.env*`/secrets from build context |
+| Worker isolation | ai-studio | `AI_RUN_WORKERS=false` on web; dedicated worker service |
+| Admin-gated OpenAPI | ai-studio | `/openapi/v1.json` requires admin role |
+| Forwarded headers | .NET services | `UseForwardedHeaders` so rate limits/audit see real client IP |
+| CORS allowlists | All services | No wildcard ACAO at gateway; per-service `CORS_ALLOWED_ORIGINS` |
 | Admin policy | Landing page | `[Authorize(Policy="Admin")]` on content mutations |
 | Redis TLS | Landing page | Certificate validation enforced for Aiven Redis |
 | Rate limiting | Landing page | Sliding-window per-IP middleware |

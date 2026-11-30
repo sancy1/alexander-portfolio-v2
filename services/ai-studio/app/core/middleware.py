@@ -1,4 +1,5 @@
 """Correlation ID middleware — reads/propagates X-Correlation-Id (S03)."""
+
 from __future__ import annotations
 
 import uuid
@@ -16,4 +17,14 @@ class CorrelationMiddleware(BaseHTTPMiddleware):
         structlog.contextvars.bind_contextvars(correlation_id=correlation_id)
         response = await call_next(request)
         response.headers["X-Correlation-Id"] = correlation_id
+        # Baseline security headers (API-only service).
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "no-referrer")
+        response.headers.setdefault(
+            "Permissions-Policy", "camera=(), microphone=(), geolocation=()"
+        )
+        response.headers.setdefault(
+            "Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'"
+        )
         return response

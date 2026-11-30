@@ -892,6 +892,10 @@ namespace BlogService.Infrastructure.Migrations
                         .HasColumnType("timestamptz")
                         .HasColumnName("unsubscribed_at");
 
+                    b.Property<string>("UnsubscribeToken")
+                        .HasColumnType("varchar(100)")
+                        .HasColumnName("unsubscribe_token");
+
                     b.Property<Guid?>("UserId")
                         .HasColumnType("uuid")
                         .HasColumnName("user_id");
@@ -900,6 +904,9 @@ namespace BlogService.Infrastructure.Migrations
 
                     b.HasIndex("ConfirmToken")
                         .HasDatabaseName("ix_newsletter_token");
+
+                    b.HasIndex("UnsubscribeToken")
+                        .HasDatabaseName("ix_newsletter_unsub_token");
 
                     b.HasIndex("Email")
                         .IsUnique()

@@ -15,6 +15,9 @@ class Settings(BaseSettings):
     service_name: str = "ai-studio"
     port: int = 5291
     log_level: str = "info"
+    # Set AI_RUN_WORKERS=false on the web service; the dedicated worker
+    # service (workers.run_all) runs the background loops instead.
+    ai_run_workers: bool = True
 
     # Database (ai_studio role on shared Neon)
     database_url: str = Field(..., description="PostgreSQL DSN for the ai_studio schema role")
@@ -25,6 +28,8 @@ class Settings(BaseSettings):
     jwt_secret: str = Field(..., min_length=32)
     jwt_issuer: str = "auth-service"
     jwt_audience: str = "portfolio-api"
+    # Sunset switch: set JWT_ALLOW_HS256=false once all issued tokens are RS256.
+    jwt_allow_hs256: bool = True
     jwks_url: str = ""  # e.g. https://auth.example.com/.well-known/jwks.json
 
     # Inter-service auth (shared key MVP — per-pair keys deferred, D6)

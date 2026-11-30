@@ -19,6 +19,11 @@ func ValidateToken(tokenString string, cfg *config.JWTConfig) (uuid.UUID, string
 	token, err := jwt.Parse(tokenString, func(token *jwt.Token) (interface{}, error) {
 		switch token.Method.Alg() {
 		case jwt.SigningMethodHS256.Alg():
+			// JWT_ALLOW_HS256=false sunsets the shared-secret path once all
+			// issued tokens are RS256 (verified via JWKS).
+			if !cfg.AllowHS256 {
+				return nil, fmt.Errorf("HS256 tokens are no longer accepted")
+			}
 			return []byte(cfg.Secret), nil
 		case jwt.SigningMethodRS256.Alg():
 			// S42/M-07: asymmetric tokens verified via JWKS.

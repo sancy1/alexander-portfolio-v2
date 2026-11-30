@@ -67,6 +67,9 @@ def validate_token(token: str) -> AuthUser:
             )
         else:
             # HS256 shared-secret path (legacy + transition fallback).
+            # JWT_ALLOW_HS256=false sunsets this path once all tokens are RS256.
+            if not settings.jwt_allow_hs256:
+                raise JwtValidationError("HS256 tokens are no longer accepted")
             payload = jwt.decode(
                 token,
                 settings.jwt_secret,

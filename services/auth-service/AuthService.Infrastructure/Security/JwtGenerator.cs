@@ -112,9 +112,7 @@ public class JwtGenerator : IJwtGenerator
             var validationParameters = new TokenValidationParameters
             {
                 ValidateIssuerSigningKey = true,
-                IssuerSigningKeys = _rsaKeys?.PublicKey is { } rsaPub
-                    ? new SecurityKey[] { rsaPub, new SymmetricSecurityKey(Encoding.UTF8.GetBytes(_jwtSettings.Secret)) }
-                    : new SecurityKey[] { new SymmetricSecurityKey(Encoding.UTF8.GetBytes(_jwtSettings.Secret)) },
+                IssuerSigningKeys = BuildValidationKeys(),
                 ValidateIssuer = true,
                 ValidIssuer = _jwtSettings.Issuer,
                 ValidateAudience = true,
@@ -143,5 +141,18 @@ public class JwtGenerator : IJwtGenerator
         {
             return null;
         }
+    }
+
+    /// <summary>RS256 public key + HS256 symmetric key; HS256 omitted when JWT_ALLOW_HS256=false.</summary>
+    private SecurityKey[] BuildValidationKeys()
+    {
+        var allowHs256 = !string.Equals(
+            Environment.GetEnvironmentVariable("JWT_ALLOW_HS256"),
+            "false", StringComparison.OrdinalIgnoreCase);
+
+        var keys = new List<SecurityKey>();
+        if (_rsaKeys?.PublicKey is { } rsaPub) keys.Add(rsaPub);
+        if (allowHs256) keys.Add(new SymmetricSecurityKey(Encoding.UTF8.GetBytes(_jwtSettings.Secret)));
+        return keys.ToArray();
     }
 }

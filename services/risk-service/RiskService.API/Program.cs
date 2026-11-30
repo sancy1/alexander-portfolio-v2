@@ -17,6 +17,7 @@ using ApiPilot.AspNetCore.Serialization;
 using ApiPilot.Security.Cookies;
 using ApiPilot.Security.Csrf;
 using ApiPilot.Security.Origin;
+using Microsoft.AspNetCore.HttpOverrides;
 using Portfolio.Resilience.Extensions;
 using Portfolio.Resilience.HttpClient;
 
@@ -261,6 +262,15 @@ using (var scope = app.Services.CreateScope())
 
 app.UseApiPilotCorrelation();
 app.UseApiPilotExceptions();
+
+// Honor X-Forwarded-For/Proto from the edge proxy so logs and audit
+// trails see the real client IP instead of the gateway's address.
+app.UseForwardedHeaders(new ForwardedHeadersOptions
+{
+    ForwardedHeaders = Microsoft.AspNetCore.HttpOverrides.ForwardedHeaders.XForwardedFor |
+                       Microsoft.AspNetCore.HttpOverrides.ForwardedHeaders.XForwardedProto
+});
+
 app.UseRouting();
 if (!isDevelopment)
 {
@@ -325,6 +335,8 @@ if (enableSwagger)
     });
 }
 
+app.UseMiddleware<RiskService.API.Middleware.SecurityHeadersMiddleware>();
+app.UseHsts();
 app.UseHttpsRedirection();
 
 if (!isDevelopment)

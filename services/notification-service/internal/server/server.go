@@ -26,6 +26,19 @@ type Server struct {
 	Cfg    *config.Config
 }
 
+// securityHeaders adds baseline security response headers (API-only service).
+func securityHeaders() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		h := c.Writer.Header()
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("Referrer-Policy", "no-referrer")
+		h.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+		h.Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
+		c.Next()
+	}
+}
+
 // NewServer creates a fully initialized server with all routes registered
 func NewServer(
 	cfg *config.Config,
@@ -39,6 +52,7 @@ func NewServer(
 
 	engine := gin.New()
 	engine.Use(gin.Recovery())
+	engine.Use(securityHeaders())
 
 	// ✅ CORS must be registered BEFORE any route-specific middleware
 	corsMW := middleware.NewCORSMiddleware()

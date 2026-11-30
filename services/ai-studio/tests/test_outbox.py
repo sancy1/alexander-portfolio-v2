@@ -53,7 +53,30 @@ def test_health_ok(client):
     assert r.json()["service"] == "ai-studio"
 
 
-def test_openapi_served(client):
+def test_openapi_requires_admin(client):
+    # F-07: schema endpoint is admin-gated — anonymous gets 401.
     r = client.get("/openapi/v1.json")
+    assert r.status_code == 401
+
+
+def test_openapi_served_for_admin(client):
+    import time
+
+    import jwt as pyjwt
+
+    now = int(time.time())
+    token = pyjwt.encode(
+        {
+            "NameIdentifier": str(uuid.uuid4()),
+            "type": "admin",
+            "iat": now,
+            "exp": now + 3600,
+            "iss": "auth-service",
+            "aud": "portfolio-api",
+        },
+        "test-secret-key-that-is-at-least-32-chars-long!!",
+        algorithm="HS256",
+    )
+    r = client.get("/openapi/v1.json", headers={"Authorization": f"Bearer {token}"})
     assert r.status_code == 200
     assert "paths" in r.json()

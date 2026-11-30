@@ -18,6 +18,7 @@ using ApiPilot.Security.Csrf;
 using ApiPilot.Security.Origin;
 using LandingPageService.API.Filters;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.IdentityModel.Tokens;
 using Portfolio.Resilience.Extensions;
 using Portfolio.Resilience.HttpClient;
@@ -111,11 +112,16 @@ var jwtIssuer = Environment.GetEnvironmentVariable("JWT_ISSUER") ?? builder.Conf
 var jwtAudience = Environment.GetEnvironmentVariable("JWT_AUDIENCE") ?? builder.Configuration["Jwt:Audience"] ?? "portfolio-api";
 
 // S42/M-07: asymmetric JWT via JWKS (RS256/ES256) with HS256 fallback.
+// JWT_ALLOW_HS256=false sunsets the shared-secret path once all tokens are RS256.
+var allowHs256 = !string.Equals(
+    Environment.GetEnvironmentVariable("JWT_ALLOW_HS256") ?? builder.Configuration["Jwt:AllowHs256"],
+    "false", StringComparison.OrdinalIgnoreCase);
 var jwksUrl = Environment.GetEnvironmentVariable("JWKS_URL") ?? builder.Configuration["Jwt:JwksUrl"];
-var signingKeys = new List<Microsoft.IdentityModel.Tokens.SecurityKey>
+var signingKeys = new List<Microsoft.IdentityModel.Tokens.SecurityKey>();
+if (allowHs256)
 {
-    new SymmetricSecurityKey(Encoding.UTF8.GetBytes(jwtKey)),
-};
+    signingKeys.Add(new SymmetricSecurityKey(Encoding.UTF8.GetBytes(jwtKey)));
+}
 if (!string.IsNullOrWhiteSpace(jwksUrl))
 {
     try
@@ -396,6 +402,15 @@ using (var scope = app.Services.CreateScope())
 
 app.UseApiPilotCorrelation();
 app.UseApiPilotExceptions();
+
+// Honor X-Forwarded-For/Proto from the edge proxy so rate limiting and audit
+// logs see the real client IP instead of the gateway's address.
+app.UseForwardedHeaders(new ForwardedHeadersOptions
+{
+    ForwardedHeaders = Microsoft.AspNetCore.HttpOverrides.ForwardedHeaders.XForwardedFor |
+                       Microsoft.AspNetCore.HttpOverrides.ForwardedHeaders.XForwardedProto
+});
+
 app.UseRouting();
 if (!isDevelopment)
 {
@@ -460,6 +475,8 @@ if (enableSwagger)
     });
 }
 
+app.UseMiddleware<LandingPageService.API.Middleware.SecurityHeadersMiddleware>();
+app.UseHsts();
 app.UseHttpsRedirection();
 app.UseMiddleware<LandingPageService.API.Middleware.RateLimitingMiddleware>();
 app.UseAuthentication();

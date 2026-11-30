@@ -49,18 +49,19 @@ logger = get_logger("ai-studio")
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     logger.info("ai-studio starting", port=settings.port)
-    # Worker skeletons start as no-op loops; real work lands in S15+.
     stop = asyncio.Event()
     tasks = []
     try:
-        for w in (
-            generation_worker,
-            automation_worker,
-            usage_reconciliation_worker,
-            cleanup_worker,
-            blog_index_worker,
-        ):
-            tasks.append(asyncio.create_task(w.run(stop)))
+        if settings.ai_run_workers:
+            # Worker skeletons start as no-op loops; real work lands in S15+.
+            for w in (
+                generation_worker,
+                automation_worker,
+                usage_reconciliation_worker,
+                cleanup_worker,
+                blog_index_worker,
+            ):
+                tasks.append(asyncio.create_task(w.run(stop)))
         yield
     finally:
         stop.set()
@@ -115,5 +116,5 @@ async def ai_metrics(_admin: AuthUser = Depends(_admin_user)):
 
 
 @app.get("/openapi/v1.json", include_in_schema=False)
-async def openapi_v1():
+async def openapi_v1(_admin: AuthUser = Depends(_admin_user)):
     return app.openapi()

@@ -27,6 +27,9 @@ public class RateLimitingMiddleware
         ("/api/v1/api-keys", 10, TimeSpan.FromMinutes(1)),
         ("/api/v1/analytics/track", 30, TimeSpan.FromMinutes(1)),
         ("/api/v1/internal", 120, TimeSpan.FromMinutes(1)),
+        // Public newsletter endpoints — subscribe triggers outbound email, so keep tight.
+        ("/api/v1/blog/newsletter/subscribe", 5, TimeSpan.FromMinutes(1)),
+        ("/api/v1/blog/newsletter", 30, TimeSpan.FromMinutes(1)),
     ];
 
     public RateLimitingMiddleware(

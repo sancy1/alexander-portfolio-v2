@@ -21,6 +21,7 @@ public sealed class NewsletterSubscriptionConfiguration : IEntityTypeConfigurati
         builder.Property(e => e.Confirmed).HasColumnName("confirmed").HasColumnType("boolean")
             .IsRequired().HasDefaultValue(false);
         builder.Property(e => e.ConfirmToken).HasColumnName("confirm_token").HasColumnType("varchar(100)");
+        builder.Property(e => e.UnsubscribeToken).HasColumnName("unsubscribe_token").HasColumnType("varchar(100)");
         builder.Property(e => e.CreatedAt).HasColumnName("created_at").HasColumnType("timestamptz")
             .IsRequired().HasDefaultValueSql("now()");
         builder.Property(e => e.UnsubscribedAt).HasColumnName("unsubscribed_at").HasColumnType("timestamptz");
@@ -30,5 +31,6 @@ public sealed class NewsletterSubscriptionConfiguration : IEntityTypeConfigurati
             .HasDatabaseName("ux_newsletter_email")
             .HasFilter("unsubscribed_at IS NULL");
         builder.HasIndex(e => e.ConfirmToken).HasDatabaseName("ix_newsletter_token");
+        builder.HasIndex(e => e.UnsubscribeToken).HasDatabaseName("ix_newsletter_unsub_token");
     }
 }

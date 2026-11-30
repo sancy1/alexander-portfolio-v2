@@ -101,9 +101,9 @@ builder.Services.AddAuthentication(options =>
     {
         ValidateIssuerSigningKey = true,
         // S42: RS256 (JWKS) + HS256 fallback during migration.
-        IssuerSigningKeys = rsaKeys.PublicKey is { } rsaPub
-            ? new Microsoft.IdentityModel.Tokens.SecurityKey[] { rsaPub, new SymmetricSecurityKey(key) }
-            : new Microsoft.IdentityModel.Tokens.SecurityKey[] { new SymmetricSecurityKey(key) },
+        // JWT_ALLOW_HS256=false sunsets the shared-secret path once all
+        // issued tokens are RS256.
+        IssuerSigningKeys = BuildIssuerSigningKeys(rsaKeys.PublicKey, key),
         ValidateIssuer = true,
         ValidIssuer = Environment.GetEnvironmentVariable("JWT_ISSUER") ?? "auth-service",
         ValidateAudience = true,
@@ -543,6 +543,8 @@ if (enableSwagger)
     });
 }
 
+app.UseMiddleware<AuthService.API.Middleware.SecurityHeadersMiddleware>();
+app.UseHsts();
 app.UseHttpsRedirection();
 
 // 🔐 Use Production CORS policy (or Development based on environment)
@@ -603,6 +605,19 @@ app.MapHealthChecks("/health/live", new Microsoft.AspNetCore.Diagnostics.HealthC
 });
 
 app.Run();
+
+static Microsoft.IdentityModel.Tokens.SecurityKey[] BuildIssuerSigningKeys(
+    Microsoft.IdentityModel.Tokens.RsaSecurityKey? rsaPub, byte[] symmetricKey)
+{
+    var allowHs256 = !string.Equals(
+        Environment.GetEnvironmentVariable("JWT_ALLOW_HS256"),
+        "false", StringComparison.OrdinalIgnoreCase);
+
+    var keys = new List<Microsoft.IdentityModel.Tokens.SecurityKey>();
+    if (rsaPub is not null) keys.Add(rsaPub);
+    if (allowHs256) keys.Add(new SymmetricSecurityKey(symmetricKey));
+    return keys.ToArray();
+}
 
 static bool FixedTimeEquals(string a, string b)
 {

@@ -30,15 +30,22 @@ type ServiceConfig struct {
 	PathPrefix  string // API path prefix (e.g., "/api/v1" or "/api")
 }
 
+// NewsletterEventHandler handles email side-effects for newsletter events
+// (e.g. blog.newsletter.*). Implemented by services.NewsletterEmailHandler.
+type NewsletterEventHandler interface {
+	HandleEvent(ctx context.Context, eventType string, payloadJSON string) error
+}
+
 // GenericOutboxIngestorService polls any service's outbox endpoint for pending events
 type GenericOutboxIngestorService struct {
-	inboxRepo        InboxRepositoryInterface
-	eventRepo        EventRepositoryInterface
-	eventProcessor   EventProcessor
-	serviceConfig    ServiceConfig
-	interval         time.Duration
-	batchSize        int
-	httpClient       *http.Client
+	inboxRepo          InboxRepositoryInterface
+	eventRepo          EventRepositoryInterface
+	eventProcessor     EventProcessor
+	newsletterHandler  NewsletterEventHandler
+	serviceConfig      ServiceConfig
+	interval           time.Duration
+	batchSize          int
+	httpClient         *http.Client
 }
 
 // EventRepositoryInterface defines event store operations
@@ -67,6 +74,12 @@ func NewGenericOutboxIngestorService(
 			Timeout: 30 * time.Second,
 		},
 	}
+}
+
+// SetNewsletterHandler wires the optional newsletter email handler. Only
+// meaningful for the blog-service ingestor.
+func (s *GenericOutboxIngestorService) SetNewsletterHandler(h NewsletterEventHandler) {
+	s.newsletterHandler = h
 }
 
 // Start begins the polling loop for this service
@@ -248,6 +261,20 @@ func (s *GenericOutboxIngestorService) processInboxBacklog(ctx context.Context) 
 
 // processInboxMessage processes a single inbox message
 func (s *GenericOutboxIngestorService) processInboxMessage(ctx context.Context, msg *entities.InboxMessage) error {
+	// Newsletter email side-effects run independently of the in-app
+	// notification pipeline — subscribers may not be platform users, and
+	// email delivery must not depend on routing config rows existing.
+	if s.newsletterHandler != nil && strings.HasPrefix(msg.EventType, "blog.newsletter.") {
+		if err := s.newsletterHandler.HandleEvent(ctx, msg.EventType, string(msg.Payload)); err != nil {
+			logger.Error("Newsletter email handling failed",
+				zap.String("service", s.serviceConfig.Name),
+				zap.String("event_id", msg.EventID.String()),
+				zap.String("event_type", msg.EventType),
+				zap.Error(err))
+			// Non-fatal: the in-app pipeline still processes the event.
+		}
+	}
+
 	if s.eventProcessor == nil {
 		return nil
 	}

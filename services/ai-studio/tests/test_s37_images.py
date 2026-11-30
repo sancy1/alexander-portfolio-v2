@@ -89,7 +89,8 @@ async def test_generate_success_records_usage():
     assert result["status"] == "ready"
     assert result["provider"] == "fake"
     # budget SELECT + INSERT generated_images + INSERT usage_ledger
-    assert session.execute.await_count == 3
+    # (+ provider-resolution lookups: custom/byok/platform image models)
+    assert session.execute.await_count >= 3
     session.commit.assert_awaited()
 
 
@@ -97,10 +98,13 @@ async def test_generate_success_records_usage():
 async def test_generate_provider_failure_marks_failed():
     session = _session(scalar=0)
     svc = ImageService(session)
-    with patch(
-        "app.application.image_service.FakeImageProvider.generate",
-        new=AsyncMock(side_effect=RuntimeError("boom")),
-    ), pytest.raises(ImageServiceError) as exc:
+    with (
+        patch(
+            "app.application.image_service.FakeImageProvider.generate",
+            new=AsyncMock(side_effect=RuntimeError("boom")),
+        ),
+        pytest.raises(ImageServiceError) as exc,
+    ):
         await svc.generate(uuid.uuid4(), "a cat")
     assert exc.value.code == "GENERATION_FAILED"
     session.commit.assert_awaited()  # failed row still committed
@@ -193,9 +197,12 @@ async def test_attach_blog_failure_raises():
         "attached_media_id": None,
     }
     svc = ImageService(_session(first=row))
-    with patch(
-        "app.infrastructure.blog_client.BlogClient.import_media",
-        new=AsyncMock(side_effect=RuntimeError("blog down")),
-    ), pytest.raises(ImageServiceError) as exc:
+    with (
+        patch(
+            "app.infrastructure.blog_client.BlogClient.import_media",
+            new=AsyncMock(side_effect=RuntimeError("blog down")),
+        ),
+        pytest.raises(ImageServiceError) as exc,
+    ):
         await svc.attach(row["id"], uuid.uuid4())
     assert exc.value.code == "BLOG_IMPORT_FAILED"

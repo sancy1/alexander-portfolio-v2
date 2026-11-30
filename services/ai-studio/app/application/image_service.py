@@ -66,32 +66,56 @@ class OpenAIImageProvider(ImageProvider):
         self.model = model or os.environ.get("OPENAI_IMAGE_MODEL", "gpt-image-1")
 
     async def generate(self, prompt: str, size: str = "1024x1024") -> GeneratedImage:
-        async with httpx.AsyncClient(timeout=120) as client:
-            resp = await client.post(
-                "https://api.openai.com/v1/images/generations",
-                headers={"Authorization": f"Bearer {self._api_key}"},
-                json={
-                    "model": self.model,
-                    "prompt": prompt,
-                    "size": size,
-                    "n": 1,
-                },
-            )
-            resp.raise_for_status()
-            payload = resp.json()
-        item = payload["data"][0]
-        if item.get("b64_json"):
-            data = base64.b64decode(item["b64_json"])
-        elif item.get("url"):
-            async with httpx.AsyncClient(timeout=60) as client:
-                img = await client.get(item["url"])
-                img.raise_for_status()
-                data = img.content
-        else:
-            raise RuntimeError("image provider returned no data")
-        # gpt-image-1 pricing ~ $0.04-0.19/image depending on quality/size.
-        cost = 0.04 if size == "1024x1024" else 0.08
-        return GeneratedImage(data, "image/png", None, None, cost)
+        return await _openai_images_call(
+            "https://api.openai.com/v1", self.model, self._api_key, prompt, size
+        )
+
+
+class OpenAICompatImageProvider(ImageProvider):
+    """Image generation against any OpenAI-compatible /images/generations endpoint.
+
+    Used for user-supplied providers (BYOK custom endpoints) and platform
+    image-role models — lets users point image generation at a different
+    provider/model than text generation.
+    """
+
+    name = "custom"
+
+    def __init__(self, base_url: str, api_key: str | None, model: str) -> None:
+        self._base_url = base_url.rstrip("/")
+        self._api_key = api_key
+        self.model = model
+        self.name = f"custom:{model}"
+
+    async def generate(self, prompt: str, size: str = "1024x1024") -> GeneratedImage:
+        return await _openai_images_call(self._base_url, self.model, self._api_key, prompt, size)
+
+
+async def _openai_images_call(
+    base_url: str, model: str, api_key: str | None, prompt: str, size: str
+) -> GeneratedImage:
+    headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+    async with httpx.AsyncClient(timeout=120) as client:
+        resp = await client.post(
+            f"{base_url}/images/generations",
+            headers=headers,
+            json={"model": model, "prompt": prompt, "size": size, "n": 1},
+        )
+        resp.raise_for_status()
+        payload = resp.json()
+    item = payload["data"][0]
+    if item.get("b64_json"):
+        data = base64.b64decode(item["b64_json"])
+    elif item.get("url"):
+        async with httpx.AsyncClient(timeout=60) as client:
+            img = await client.get(item["url"])
+            img.raise_for_status()
+            data = img.content
+    else:
+        raise RuntimeError("image provider returned no data")
+    # gpt-image-1 pricing ~ $0.04-0.19/image depending on quality/size.
+    cost = 0.04 if size == "1024x1024" else 0.08
+    return GeneratedImage(data, "image/png", None, None, cost)
 
 
 def _sniff_mime(data: bytes) -> str | None:
@@ -115,15 +139,120 @@ class ImageService:
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
 
-    # ---- provider ----
+    # ---- provider resolution ----
+    #
+    # Image generation is routed independently from text generation so a user
+    # can point images at a different provider/model (e.g. a high-res image
+    # model) than their text LLM. Resolution order:
+    #   1. user custom model with role='image'  (BYOK custom endpoint)
+    #   2. user BYOK platform key for 'openai'  (platform provider, user key)
+    #   3. platform ai_models row with role='image'
+    #   4. env fallback (IMAGE_PROVIDER / OPENAI_API_KEY)
 
-    def _provider(self) -> ImageProvider:
+    def _env_provider(self) -> ImageProvider:
         kind = os.environ.get("IMAGE_PROVIDER", "fake").lower()
         if kind == "openai":
             key = os.environ.get("OPENAI_API_KEY", "")
             if key:
                 return OpenAIImageProvider(key)
         return FakeImageProvider()
+
+    async def _resolve_provider(self, user_id: uuid.UUID) -> ImageProvider:
+        try:
+            custom = await self._custom_image_provider(user_id)
+            if custom is not None:
+                return custom
+        except Exception as exc:  # noqa: BLE001 — fall through to next source
+            logger.warning("custom image provider lookup failed", error=str(exc))
+        try:
+            byok = await self._byok_image_provider(user_id)
+            if byok is not None:
+                return byok
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("byok image provider lookup failed", error=str(exc))
+        try:
+            platform = await self._platform_image_provider()
+            if platform is not None:
+                return platform
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("platform image provider lookup failed", error=str(exc))
+        return self._env_provider()
+
+    async def _custom_image_provider(self, user_id: uuid.UUID) -> ImageProvider | None:
+        """User-registered model with role='image' on a custom provider."""
+        from sqlalchemy import select as sa_select
+
+        from app.application.custom_provider_service import CustomProviderService
+        from app.domain.models import UserAIModel, UserAIProvider
+
+        result = await self._session.execute(
+            sa_select(UserAIModel, UserAIProvider)
+            .join(UserAIProvider, UserAIProvider.id == UserAIModel.user_provider_id)
+            .where(
+                UserAIModel.user_id == user_id,
+                UserAIModel.role == "image",
+                UserAIModel.enabled.is_(True),
+                UserAIProvider.status == "active",
+            )
+            .order_by(UserAIModel.priority)
+            .limit(1)
+        )
+        pair = result.first()
+        if not pair:
+            return None
+        model, provider = pair
+        if provider.adapter == "fake":
+            return FakeImageProvider()
+        api_key = await CustomProviderService(self._session).get_key_for_generation(
+            user_id, provider.name
+        )
+        return OpenAICompatImageProvider(provider.base_url, api_key, model.model_name)
+
+    async def _byok_image_provider(self, user_id: uuid.UUID) -> ImageProvider | None:
+        """User's own OpenAI platform key (BYOK) for image generation."""
+        from app.application.byok_service import ByokService
+
+        key = await ByokService(self._session).get_decrypted_for_user(user_id, "openai")
+        if not key:
+            return None
+        return OpenAIImageProvider(key)
+
+    async def _platform_image_provider(self) -> ImageProvider | None:
+        """Admin-catalogued platform model with role='image'."""
+        from sqlalchemy import select as sa_select
+
+        from app.domain.models import AIModel, AIProvider
+
+        result = await self._session.execute(
+            sa_select(AIModel, AIProvider)
+            .join(AIProvider, AIProvider.id == AIModel.provider_id)
+            .where(
+                AIModel.role == "image",
+                AIModel.enabled.is_(True),
+                AIProvider.enabled.is_(True),
+                AIModel.visibility == "platform",
+            )
+            .order_by(AIModel.priority)
+            .limit(1)
+        )
+        pair = result.first()
+        if not pair:
+            return None
+        model, provider = pair
+        if provider.adapter == "fake":
+            return FakeImageProvider()
+        if provider.adapter != "openai-compatible":
+            return None  # anthropic etc. have no images API
+        env_keys = {
+            "openai": os.environ.get("OPENAI_API_KEY", ""),
+            "groq": os.environ.get("GROQ_API_KEY", ""),
+        }
+        api_key = env_keys.get(provider.name, "")
+        if not api_key:
+            return None
+        return OpenAICompatImageProvider(
+            provider.base_url or "https://api.openai.com/v1", api_key, model.model_name
+        )
 
     async def _check_budget(self, user_id: uuid.UUID) -> None:
         limit = int(os.environ.get("FREE_DAILY_IMAGES", "20"))
@@ -166,7 +295,7 @@ class ImageService:
             raise ImageServiceError("PROMPT_TOO_LONG", "prompt exceeds 2000 chars", 400)
         await self._check_budget(user_id)
 
-        provider = self._provider()
+        provider = await self._resolve_provider(user_id)
         image_id = uuid.uuid4()
         try:
             result = await provider.generate(prompt, size)

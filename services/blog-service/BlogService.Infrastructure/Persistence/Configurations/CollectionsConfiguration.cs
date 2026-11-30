@@ -56,6 +56,8 @@ public sealed class ReadingHistoryConfiguration : IEntityTypeConfiguration<Readi
             .IsRequired().HasDefaultValueSql("now()");
         builder.Property(e => e.ReadCount).HasColumnName("read_count").HasColumnType("integer")
             .IsRequired().HasDefaultValue(1);
+        builder.Property(e => e.Progress).HasColumnName("progress").HasColumnType("integer")
+            .IsRequired().HasDefaultValue(0);
         builder.HasIndex(e => new { e.UserId, e.LastReadAt })
             .IsDescending(false, true).HasDatabaseName("ix_reading_history_user");
     }

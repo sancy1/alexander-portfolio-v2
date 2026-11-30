@@ -88,7 +88,7 @@ public sealed class CollectionService
     // ---- reading history ----
 
     /// <summary>Record a read (upsert). Called when an authenticated user opens an article.</summary>
-    public async Task RecordReadAsync(Guid userId, Guid postId, CancellationToken ct = default)
+    public async Task RecordReadAsync(Guid userId, Guid postId, int? progress = null, CancellationToken ct = default)
     {
         var existing = await _db.ReadingHistory.FindAsync([userId, postId], ct);
         var now = DateTime.UtcNow;
@@ -97,15 +97,41 @@ public sealed class CollectionService
             _db.ReadingHistory.Add(new ReadingHistory
             {
                 UserId = userId, PostId = postId,
-                FirstReadAt = now, LastReadAt = now, ReadCount = 1
+                FirstReadAt = now, LastReadAt = now, ReadCount = 1,
+                Progress = progress ?? 0
             });
         }
         else
         {
             existing.LastReadAt = now;
             existing.ReadCount += 1;
+            if (progress is not null) existing.Progress = progress.Value;
         }
         await _db.SaveChangesAsync(ct);
+    }
+
+    /// <summary>Update reading progress without bumping read count (S25).</summary>
+    public async Task<bool> UpdateProgressAsync(Guid userId, Guid postId, int progress, CancellationToken ct = default)
+    {
+        progress = Math.Clamp(progress, 0, 100);
+        var existing = await _db.ReadingHistory.FindAsync([userId, postId], ct);
+        if (existing is null)
+        {
+            var now = DateTime.UtcNow;
+            _db.ReadingHistory.Add(new ReadingHistory
+            {
+                UserId = userId, PostId = postId,
+                FirstReadAt = now, LastReadAt = now, ReadCount = 1,
+                Progress = progress
+            });
+        }
+        else
+        {
+            existing.Progress = progress;
+            existing.LastReadAt = DateTime.UtcNow;
+        }
+        await _db.SaveChangesAsync(ct);
+        return true;
     }
 
     /// <summary>Recently read posts for the dashboard.</summary>

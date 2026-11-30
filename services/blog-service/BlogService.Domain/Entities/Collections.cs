@@ -32,4 +32,6 @@ public sealed class ReadingHistory
     public DateTime FirstReadAt { get; set; }
     public DateTime LastReadAt { get; set; }
     public int ReadCount { get; set; }
+    /// <summary>Reading progress 0-100 reported by the client (S25).</summary>
+    public int Progress { get; set; }
 }

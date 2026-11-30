@@ -19,12 +19,14 @@ namespace BlogService.API.Controllers;
 public sealed class CollectionsController : ControllerBase
 {
     private readonly CollectionService _collections;
+    private readonly AchievementService _achievements;
     private readonly IAuthContext _auth;
     private readonly AppDbContext _db;
 
-    public CollectionsController(CollectionService collections, IAuthContext auth, AppDbContext db)
+    public CollectionsController(CollectionService collections, AchievementService achievements, IAuthContext auth, AppDbContext db)
     {
         _collections = collections;
+        _achievements = achievements;
         _auth = auth;
         _db = db;
     }
@@ -77,12 +79,24 @@ public sealed class CollectionsController : ControllerBase
 
     /// <summary>Record a read of a published post (authenticated).</summary>
     [HttpPost("posts/{postId:guid}/read")]
-    public async Task<IActionResult> RecordRead(Guid postId, CancellationToken ct)
+    public async Task<IActionResult> RecordRead(Guid postId, [FromBody] RecordReadRequest? request, CancellationToken ct)
     {
         var exists = await _db.Posts.AsNoTracking()
             .AnyAsync(p => p.Id == postId && p.Status == PostStatus.Published && !p.IsDeleted, ct);
         if (!exists) return NotFound();
-        await _collections.RecordReadAsync(UserId, postId, ct);
+        await _collections.RecordReadAsync(UserId, postId, request?.Progress, ct);
+        await _achievements.EvaluateAsync(UserId, ct);
+        return NoContent();
+    }
+
+    /// <summary>Update reading progress (0-100) for a post (S25).</summary>
+    [HttpPut("posts/{postId:guid}/progress")]
+    public async Task<IActionResult> UpdateProgress(Guid postId, [FromBody] ProgressRequest request, CancellationToken ct)
+    {
+        var exists = await _db.Posts.AsNoTracking()
+            .AnyAsync(p => p.Id == postId && p.Status == PostStatus.Published && !p.IsDeleted, ct);
+        if (!exists) return NotFound();
+        await _collections.UpdateProgressAsync(UserId, postId, request.Progress, ct);
         return NoContent();
     }
 
@@ -106,3 +120,5 @@ public sealed class CollectionsController : ControllerBase
 }
 
 public sealed record CreateCollectionRequest(string Name, string? Description, bool IsPublic);
+public sealed record RecordReadRequest(int? Progress);
+public sealed record ProgressRequest(int Progress);

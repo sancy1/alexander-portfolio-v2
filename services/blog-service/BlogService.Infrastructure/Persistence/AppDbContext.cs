@@ -29,8 +29,10 @@ public class AppDbContext : DbContext
     public DbSet<PostTag> PostTags => Set<PostTag>();
     public DbSet<PostVersion> PostVersions => Set<PostVersion>();
 
-    // Engagement (S22 — reactions, bookmarks, follows)
+    // Engagement (S22 — reactions, bookmarks, follows, shares)
     public DbSet<PostReaction> PostReactions => Set<PostReaction>();
+    public DbSet<CommentReaction> CommentReactions => Set<CommentReaction>();
+    public DbSet<Share> Shares => Set<Share>();
     public DbSet<Bookmark> Bookmarks => Set<Bookmark>();
     public DbSet<Follow> Follows => Set<Follow>();
 
@@ -45,8 +47,14 @@ public class AppDbContext : DbContext
     // Newsletter (S21)
     public DbSet<NewsletterSubscription> NewsletterSubscriptions => Set<NewsletterSubscription>();
 
-    // Reports (S24)
+    // Reports + moderation (S24)
     public DbSet<Report> Reports => Set<Report>();
+    public DbSet<ModerationAction> ModerationActions => Set<ModerationAction>();
+    public DbSet<BlockedUser> BlockedUsers => Set<BlockedUser>();
+
+    // Achievements (S26)
+    public DbSet<Achievement> Achievements => Set<Achievement>();
+    public DbSet<UserAchievement> UserAchievements => Set<UserAchievement>();
 
     // User settings (S26)
     public DbSet<UserSettings> UserSettings => Set<UserSettings>();

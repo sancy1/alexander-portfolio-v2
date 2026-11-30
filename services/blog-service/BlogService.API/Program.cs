@@ -334,6 +334,8 @@ builder.Services.AddScoped<BlogService.Infrastructure.Services.MemberSyncService
 builder.Services.AddScoped<BlogService.Infrastructure.Services.PostService>();
 builder.Services.AddScoped<BlogService.Infrastructure.Services.EngagementService>();
 builder.Services.AddScoped<BlogService.Infrastructure.Services.CommentService>();
+builder.Services.AddScoped<BlogService.Infrastructure.Services.ModerationService>();
+builder.Services.AddScoped<BlogService.Infrastructure.Services.AchievementService>();
 builder.Services.AddScoped<BlogService.Infrastructure.Services.CollectionService>();
 builder.Services.AddScoped<BlogService.Infrastructure.Services.ApiKeyService>();
 builder.Services.AddScoped<BlogService.Infrastructure.Services.IdempotencyService>();

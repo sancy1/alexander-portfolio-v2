@@ -23,11 +23,17 @@ public sealed class EngagementService
 
     // ---- reactions ----
 
+    /// <summary>Allowed post reaction types (S22): like|dislike|love|helpful|not_helpful.</summary>
+    private static readonly HashSet<string> PostReactionTypes = new(StringComparer.Ordinal)
+    {
+        "like", "dislike", "love", "helpful", "not_helpful"
+    };
+
     /// <summary>Set or swap a reaction. Returns (likeCount, dislikeCount, myReaction).</summary>
     public async Task<(int Likes, int Dislikes, string? Mine)?> ReactAsync(
         Guid postId, Guid userId, string type, CancellationToken ct = default)
     {
-        if (type is not ("like" or "dislike")) return null;
+        if (!PostReactionTypes.Contains(type)) return null;
 
         var post = await _db.Posts.FirstOrDefaultAsync(
             p => p.Id == postId && p.Status == PostStatus.Published && !p.IsDeleted, ct);
@@ -77,9 +83,98 @@ public sealed class EngagementService
 
     private async Task AdjustCountersAsync(Guid postId, string type, int delta, CancellationToken ct)
     {
-        var col = type == "like" ? "like_count" : "dislike_count";
+        // Only like/dislike have dedicated counter columns; love/helpful/not_helpful
+        // are tracked in post_reactions and surfaced via analytics events.
+        var col = type switch
+        {
+            "like" => "like_count",
+            "dislike" => "dislike_count",
+            _ => null,
+        };
+        if (col is null) return;
         await _db.Database.ExecuteSqlAsync(
             $"UPDATE blog.posts SET {col} = GREATEST(0, {col} + {delta}) WHERE id = {postId}", ct);
+    }
+
+    // ---- comment reactions (S23) ----
+
+    /// <summary>Set/swap/remove a like|dislike on a visible comment. Returns (likeCount, mine).</summary>
+    public async Task<(int Likes, string? Mine)?> ReactCommentAsync(
+        Guid commentId, Guid userId, string type, CancellationToken ct = default)
+    {
+        if (type is not ("like" or "dislike")) return null;
+
+        var comment = await _db.Comments.FirstOrDefaultAsync(
+            c => c.Id == commentId && c.Status == "visible", ct);
+        if (comment is null) return null;
+
+        var existing = await _db.CommentReactions.FindAsync([commentId, userId], ct);
+        var oldType = existing?.Type;
+
+        if (oldType == type)
+        {
+            _db.CommentReactions.Remove(existing!);
+            if (type == "like")
+                await _db.Database.ExecuteSqlAsync(
+                    $"UPDATE blog.comments SET like_count = GREATEST(0, like_count - 1) WHERE id = {commentId}", ct);
+        }
+        else
+        {
+            if (existing is null)
+            {
+                _db.CommentReactions.Add(new CommentReaction
+                {
+                    CommentId = commentId, UserId = userId, Type = type, CreatedAt = DateTime.UtcNow
+                });
+            }
+            else
+            {
+                existing.Type = type;
+                existing.UpdatedAt = DateTime.UtcNow;
+            }
+            if (oldType == "like")
+                await _db.Database.ExecuteSqlAsync(
+                    $"UPDATE blog.comments SET like_count = GREATEST(0, like_count - 1) WHERE id = {commentId}", ct);
+            if (type == "like")
+                await _db.Database.ExecuteSqlAsync(
+                    $"UPDATE blog.comments SET like_count = like_count + 1 WHERE id = {commentId}", ct);
+        }
+
+        await _db.SaveChangesAsync(ct);
+        var mine = oldType == type ? null : type;
+        var likes = await _db.Comments.AsNoTracking()
+            .Where(c => c.Id == commentId).Select(c => c.LikeCount).FirstAsync(ct);
+        return (likes, mine);
+    }
+
+    // ---- shares (S22/S24) ----
+
+    /// <summary>Record a share of a published post. Returns false when post missing.</summary>
+    public async Task<bool> SharePostAsync(
+        Guid postId, Guid? userId, string platform, CancellationToken ct = default)
+    {
+        platform = platform.Trim().ToLowerInvariant();
+        if (platform is not ("link" or "twitter" or "facebook" or "linkedin" or "copy")) return false;
+
+        var post = await _db.Posts.FirstOrDefaultAsync(
+            p => p.Id == postId && p.Status == PostStatus.Published && !p.IsDeleted, ct);
+        if (post is null) return false;
+
+        _db.Shares.Add(new Share
+        {
+            PostId = postId, UserId = userId, Platform = platform, CreatedAt = DateTime.UtcNow
+        });
+        await _db.Database.ExecuteSqlAsync(
+            $"UPDATE blog.posts SET share_count = share_count + 1 WHERE id = {postId}", ct);
+        await _db.SaveChangesAsync(ct);
+
+        if (post.AuthorId != userId && userId is not null)
+        {
+            await _outbox.EmitAsync(
+                post.AuthorId, "user", "blog.post.shared", "blog.post.shared",
+                new { postId, sharerId = userId, platform }, ct: ct);
+        }
+        return true;
     }
 
     // ---- bookmarks ----

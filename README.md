@@ -9,7 +9,7 @@
 ![Redis](https://img.shields.io/badge/Redis-7.0-DC382D?style=for-the-badge&logo=redis&logoColor=white)
 ![JWT](https://img.shields.io/badge/JWT-RS256%2FHS256-000000?style=for-the-badge&logo=jsonwebtokens&logoColor=white)
 
-### 🚀 Services: auth-service · landing-page-service · blog-service · ai-studio (+workers) · risk-service · notification-service · api-gateway
+### 🚀 Services: auth-service · landing-page-service · blog-service · ai-studio (+workers) · ai-search-service (+workers) · risk-service · notification-service · api-gateway
 
 </div>
 
@@ -188,6 +188,17 @@ alembic upgrade head
 uvicorn app.main:app --port 5291               # http://localhost:5291
 # Workers (separate process/service):
 python -m workers.run_all
+
+# --- AI Search Service (Python) ---
+cd ../../ai-search-service
+python -m venv .venv && .venv\Scripts\activate   # or: source .venv/bin/activate
+pip install -r requirements.txt
+alembic upgrade head                             # requires pgvector on Postgres
+uvicorn app.main:app --port 5293                 # http://localhost:5293
+# Indexer worker (separate process/service):
+python -m workers.indexer
+# Smoke check:
+python scripts/smoke.py --base http://localhost:5293
 ```
 
 ---
@@ -204,9 +215,10 @@ Each service reads its own `.env` (loaded at startup). The `.env` files share `J
 | ------- | --------------- | ---- |
 | Auth | `services/auth-service/AuthService.API/.env` | 5000 |
 | Landing Page | `services/landing-page-service/LandingPageService.API/.env` | 5287 |
-| Blog | `services/blog-service/BlogService.API/.env` | 5293 |
+| Blog | `services/blog-service/BlogService.API/.env` | 5290 |
 | Risk | `services/risk-service/RiskService.API/.env` | 5292 |
 | AI Studio | `services/ai-studio/.env` | 5291 |
+| AI Search | `services/ai-search-service/.env` | 5293 |
 | Notification | `services/notification-service/.env` | 8081 |
 
 Key variables (all services):
@@ -243,6 +255,31 @@ AI_RUN_WORKERS=false        # web service; true on the dedicated worker service
 BYOK_MASTER_KEY=<64-hex chars>   # openssl rand -hex 32
 OPENAI_API_KEY= / ANTHROPIC_API_KEY= / GROQ_API_KEY=
 ```
+
+AI Search additions:
+
+```env
+PROVIDER_KEY_MASTER_KEY=<fernet key>   # python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+EMBEDDING_DIMENSIONS=1536              # must match the enabled embedding model
+OPENAI_API_KEY= / GROQ_API_KEY= / OPENROUTER_API_KEY=   # env-fallback provider keys
+BLOG_SERVICE_URL=http://localhost:5290
+RISK_SERVICE_URL=http://localhost:5292
+NOTIFICATION_SERVICE_URL=http://localhost:8081
+SITE_BASE_URL=http://localhost:5287
+CORS_ALLOWED_ORIGINS=http://localhost:5287
+```
+
+### 🔎 Embedding the search/chat widget
+
+Drop this into any page (no build step, vanilla JS):
+
+```html
+<script src="https://<ai-search-host>/widget.js"
+        data-api="https://<ai-search-host>"
+        data-mode="both"></script>
+```
+
+`data-mode`: `search` (results only), `chat` (grounded Q&A with history), or `both`. Optional: `data-placeholder`, `data-position="bottom-left"`. Admin console: `https://<ai-search-host>/admin` (paste an admin JWT).
 
 Landing-page-specific:
 

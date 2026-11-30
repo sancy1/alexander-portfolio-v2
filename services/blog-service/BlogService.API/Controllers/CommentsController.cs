@@ -15,6 +15,7 @@ namespace BlogService.API.Controllers;
 public sealed record CommentResponse(
     Guid Id, Guid PostId, Guid? ParentId, string BodyHtml,
     string AuthorUsername, string? AuthorDisplayName, string? AuthorAvatarUrl,
+    int LikeCount, bool IsPinned, DateTime? EditedAt,
     DateTime CreatedAt, bool Deleted);
 
 [ApiController]
@@ -23,15 +24,24 @@ public sealed record CommentResponse(
 public sealed class CommentsController : ControllerBase
 {
     private readonly CommentService _comments;
+    private readonly EngagementService _engagement;
+    private readonly AchievementService _achievements;
     private readonly IAuthContext _auth;
     private readonly AppDbContext _db;
 
-    public CommentsController(CommentService comments, IAuthContext auth, AppDbContext db)
+    public CommentsController(CommentService comments, EngagementService engagement, AchievementService achievements, IAuthContext auth, AppDbContext db)
     {
         _comments = comments;
+        _engagement = engagement;
+        _achievements = achievements;
         _auth = auth;
         _db = db;
     }
+
+    private async Task<bool> IsModeratorAsync(Guid userId, CancellationToken ct)
+        => _auth.Current.IsAdmin
+            || await _db.BlogMembers.AsNoTracking()
+                .AnyAsync(m => m.Id == userId && m.IsModerator && m.Status == "active", ct);
 
     /// <summary>List visible comments (anonymous read).</summary>
     [HttpGet]
@@ -50,7 +60,7 @@ public sealed class CommentsController : ControllerBase
             members.TryGetValue(c.AuthorId, out var a);
             return new CommentResponse(c.Id, c.PostId, c.ParentId, c.BodyHtml,
                 a?.Username ?? "unknown", a?.DisplayName, a?.AvatarUrl,
-                c.CreatedAt, c.Status == "deleted");
+                c.LikeCount, c.IsPinned, c.EditedAt, c.CreatedAt, c.Status == "deleted");
         });
         return Ok(new { items = result });
     }
@@ -71,10 +81,54 @@ public sealed class CommentsController : ControllerBase
 
         var member = await _db.BlogMembers.AsNoTracking()
             .FirstOrDefaultAsync(m => m.Id == auth.UserId, ct);
+        await _achievements.EvaluateAsync(auth.UserId, ct);
         return CreatedAtAction(nameof(List), new { postId }, new CommentResponse(
             comment.Id, comment.PostId, comment.ParentId, comment.BodyHtml,
             member?.Username ?? "unknown", member?.DisplayName, member?.AvatarUrl,
-            comment.CreatedAt, false));
+            comment.LikeCount, comment.IsPinned, comment.EditedAt, comment.CreatedAt, false));
+    }
+
+    /// <summary>Edit own comment body (re-sanitized, sets edited_at).</summary>
+    [HttpPut("{commentId:guid}")]
+    [Authorize(Policy = "UserOrAdmin")]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> Edit(Guid postId, Guid commentId, [FromBody] EditCommentRequest request, CancellationToken ct)
+    {
+        var auth = _auth.Current;
+        if (!auth.IsAuthenticated) return Unauthorized();
+        var ok = await _comments.EditAsync(commentId, auth.UserId, request.BodyHtml, ct);
+        return ok ? NoContent() : NotFound();
+    }
+
+    /// <summary>Like/dislike a comment (S23).</summary>
+    [HttpPut("{commentId:guid}/reaction")]
+    [Authorize(Policy = "UserOrAdmin")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> React(Guid postId, Guid commentId, [FromBody] CommentReactionRequest request, CancellationToken ct)
+    {
+        var auth = _auth.Current;
+        if (!auth.IsAuthenticated) return Unauthorized();
+        var result = await _engagement.ReactCommentAsync(commentId, auth.UserId, request.Type, ct);
+        if (result is null)
+            return request.Type is "like" or "dislike" ? NotFound() : BadRequest();
+        return Ok(new { likeCount = result.Value.Likes, myReaction = result.Value.Mine });
+    }
+
+    /// <summary>Pin/unpin a comment — post author, admin, or moderator (S23).</summary>
+    [HttpPut("{commentId:guid}/pin")]
+    [Authorize(Policy = "UserOrAdmin")]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> Pin(Guid postId, Guid commentId, [FromBody] PinCommentRequest request, CancellationToken ct)
+    {
+        var auth = _auth.Current;
+        if (!auth.IsAuthenticated) return Unauthorized();
+        var isMod = await IsModeratorAsync(auth.UserId, ct);
+        var ok = await _comments.PinAsync(commentId, auth.UserId, auth.IsAdmin, isMod, request.Pinned, ct);
+        return ok ? NoContent() : NotFound();
     }
 
     /// <summary>Hide a comment — post author, comment author, or admin (S24).</summary>
@@ -118,3 +172,6 @@ public sealed class CommentsController : ControllerBase
 }
 
 public sealed record CreateCommentRequest(string BodyHtml, Guid? ParentId);
+public sealed record EditCommentRequest(string BodyHtml);
+public sealed record CommentReactionRequest(string Type);
+public sealed record PinCommentRequest(bool Pinned);

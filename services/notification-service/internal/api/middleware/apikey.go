@@ -35,6 +35,7 @@ var perConsumerKeys = []struct {
 	{"INTER_SERVICE_API_KEY_LANDING", "landing-page-service"},
 	{"INTER_SERVICE_API_KEY_AUTH", "auth-service"},
 	{"INTER_SERVICE_API_KEY_BLOG", "blog-service"},
+	{"INTER_SERVICE_API_KEY_AI_SEARCH", "ai-search-service"},
 }
 
 // APIKeyAuth validates the X-Api-Key header for inter-service communication.

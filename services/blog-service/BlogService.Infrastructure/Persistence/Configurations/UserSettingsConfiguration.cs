@@ -25,6 +25,8 @@ public sealed class UserSettingsConfiguration : IEntityTypeConfiguration<UserSet
             .IsRequired().HasDefaultValue(true);
         builder.Property(e => e.NewsletterOptIn).HasColumnName("newsletter_opt_in").HasColumnType("boolean")
             .IsRequired().HasDefaultValue(false);
+        builder.Property(e => e.HideAnalytics).HasColumnName("hide_analytics").HasColumnType("boolean")
+            .IsRequired().HasDefaultValue(false);
         builder.Property(e => e.UpdatedAt).HasColumnName("updated_at").HasColumnType("timestamptz");
     }
 }

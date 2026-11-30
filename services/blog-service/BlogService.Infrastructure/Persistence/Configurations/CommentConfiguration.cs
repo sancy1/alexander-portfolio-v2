@@ -28,6 +28,11 @@ public sealed class CommentConfiguration : IEntityTypeConfiguration<Comment>
             .HasDefaultValue("");
         builder.Property(e => e.Status).HasColumnName("status").HasColumnType("varchar(20)").IsRequired()
             .HasDefaultValue("visible");
+        builder.Property(e => e.LikeCount).HasColumnName("like_count").HasColumnType("integer")
+            .IsRequired().HasDefaultValue(0);
+        builder.Property(e => e.IsPinned).HasColumnName("is_pinned").HasColumnType("boolean")
+            .IsRequired().HasDefaultValue(false);
+        builder.Property(e => e.EditedAt).HasColumnName("edited_at").HasColumnType("timestamptz");
         builder.Property(e => e.CreatedAt).HasColumnName("created_at").HasColumnType("timestamptz")
             .IsRequired().HasDefaultValueSql("now()");
         builder.Property(e => e.UpdatedAt).HasColumnName("updated_at").HasColumnType("timestamptz");

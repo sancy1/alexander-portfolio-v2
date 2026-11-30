@@ -46,6 +46,9 @@ public sealed class BlogMember
     /// <summary>True when the member may publish posts.</summary>
     public bool IsAuthor { get; set; }
 
+    /// <summary>True when the member may moderate content (S24).</summary>
+    public bool IsModerator { get; set; }
+
     /// <summary>Last auth-event sync timestamp.</summary>
     public DateTime SyncedAt { get; set; }
 

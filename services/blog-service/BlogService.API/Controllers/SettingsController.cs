@@ -5,6 +5,7 @@
 using BlogService.Application.Interfaces;
 using BlogService.Domain.Entities;
 using BlogService.Infrastructure.Persistence;
+using BlogService.Infrastructure.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -19,11 +20,13 @@ public sealed class SettingsController : ControllerBase
 {
     private readonly IAuthContext _auth;
     private readonly AppDbContext _db;
+    private readonly AchievementService _achievements;
 
-    public SettingsController(IAuthContext auth, AppDbContext db)
+    public SettingsController(IAuthContext auth, AppDbContext db, AchievementService achievements)
     {
         _auth = auth;
         _db = db;
+        _achievements = achievements;
     }
 
     private Guid UserId => _auth.Current.UserId;
@@ -50,38 +53,20 @@ public sealed class SettingsController : ControllerBase
         if (request.DefaultSort is not null) s.DefaultSort = request.DefaultSort;
         if (request.ShowReadingTime is not null) s.ShowReadingTime = request.ShowReadingTime.Value;
         if (request.NewsletterOptIn is not null) s.NewsletterOptIn = request.NewsletterOptIn.Value;
+        if (request.HideAnalytics is not null) s.HideAnalytics = request.HideAnalytics.Value;
         s.UpdatedAt = DateTime.UtcNow;
         await _db.SaveChangesAsync(ct);
         return Ok(s);
     }
 
-    /// <summary>Computed achievements from activity stats (S26).</summary>
+    /// <summary>All achievements with earned flags (S26).</summary>
     [HttpGet("achievements")]
     public async Task<IActionResult> Achievements(CancellationToken ct)
     {
-        var uid = UserId;
-        var published = await _db.Posts.CountAsync(
-            p => p.AuthorId == uid && p.Status == PostStatus.Published && !p.IsDeleted, ct);
-        var views = await _db.Posts.Where(p => p.AuthorId == uid && !p.IsDeleted)
-            .SumAsync(p => p.ViewCount, ct);
-        var followers = await _db.Follows.CountAsync(f => f.FolloweeId == uid, ct);
-        var comments = await _db.Comments.CountAsync(c => c.AuthorId == uid && c.Status == "visible", ct);
-        var collections = await _db.Collections.CountAsync(c => c.UserId == uid, ct);
-
-        var earned = new List<object>();
-        void Award(string id, string name, bool ok) { if (ok) earned.Add(new { id, name }); }
-
-        Award("first-post", "First Post", published >= 1);
-        Award("prolific", "Prolific (10 posts)", published >= 10);
-        Award("centurion", "Century (100 posts)", published >= 100);
-        Award("read-1k", "1K Views", views >= 1000);
-        Award("read-10k", "10K Views", views >= 10000);
-        Award("influencer", "Influencer (50 followers)", followers >= 50);
-        Award("commentator", "Commentator (25 comments)", comments >= 25);
-        Award("curator", "Curator (5 collections)", collections >= 5);
-
-        return Ok(new { achievements = earned });
+        var items = await _achievements.ListForUserAsync(UserId, ct);
+        return Ok(new { achievements = items });
     }
 }
 
-public sealed record UpdateSettingsRequest(string? DefaultSort, bool? ShowReadingTime, bool? NewsletterOptIn);
+public sealed record UpdateSettingsRequest(
+    string? DefaultSort, bool? ShowReadingTime, bool? NewsletterOptIn, bool? HideAnalytics);

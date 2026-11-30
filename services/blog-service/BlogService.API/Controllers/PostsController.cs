@@ -53,6 +53,7 @@ public sealed class PostsController : ControllerBase
     private readonly ISecurityEventLogger _securityLog;
     private readonly BlogService.Infrastructure.Persistence.AppDbContext _db;
     private readonly BlogService.Infrastructure.Services.UrlImportService _urlImport;
+    private readonly BlogService.Infrastructure.Services.AchievementService _achievements;
     private readonly ILogger<PostsController> _logger;
 
     public PostsController(
@@ -61,6 +62,7 @@ public sealed class PostsController : ControllerBase
         ISecurityEventLogger securityLog,
         BlogService.Infrastructure.Persistence.AppDbContext db,
         BlogService.Infrastructure.Services.UrlImportService urlImport,
+        BlogService.Infrastructure.Services.AchievementService achievements,
         ILogger<PostsController> logger)
     {
         _posts = posts;
@@ -68,6 +70,7 @@ public sealed class PostsController : ControllerBase
         _securityLog = securityLog;
         _db = db;
         _urlImport = urlImport;
+        _achievements = achievements;
         _logger = logger;
     }
 
@@ -352,7 +355,11 @@ public sealed class PostsController : ControllerBase
         [FromQuery] string sort = "newest",
         CancellationToken ct = default)
     {
-        var (items, total) = await _posts.ListPublishedAsync(page, pageSize, categoryId, tagId, q, sort, ct);
+        // S20: q uses FTS + trigram search; without q the standard listing applies.
+        var (items, total) = !string.IsNullOrWhiteSpace(q)
+            ? (await _posts.SearchPublishedAsync(q, page, pageSize, categoryId, tagId, ct))
+                ?? (Array.Empty<Post>(), 0)
+            : await _posts.ListPublishedAsync(page, pageSize, categoryId, tagId, q, sort, ct);
 
         // Author display fields for list cards — one batched lookup.
         var authorIds = items.Select(p => p.AuthorId).Distinct().ToList();
@@ -372,6 +379,16 @@ public sealed class PostsController : ControllerBase
         });
 
         return Ok(new { items = result, page, pageSize, total });
+    }
+
+    /// <summary>"Did you mean" title suggestions via trigram similarity (S20). Anonymous.</summary>
+    [HttpGet("suggest")]
+    [AllowAnonymous]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    public async Task<IActionResult> Suggest([FromQuery] string q, [FromQuery] int limit = 5, CancellationToken ct = default)
+    {
+        var items = await _posts.SuggestTitlesAsync(q ?? string.Empty, limit, ct);
+        return Ok(new { items });
     }
 
     /// <summary>Public article by slug — published only (S09). Anonymous.</summary>
@@ -545,6 +562,8 @@ public sealed class PostsController : ControllerBase
                 _securityLog.LogAccessDenied(auth.UserId, auth.DisplayName, "post_transition_denied", $"/api/v1/blog/posts/{id}");
                 return NotFound();
             }
+            if (post.Status == PostStatus.Published)
+                await _achievements.EvaluateAsync(post.AuthorId, ct);
             return Ok(ToResponse(post));
         }
         catch (InvalidPostTransitionException ex)

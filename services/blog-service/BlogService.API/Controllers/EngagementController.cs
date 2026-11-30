@@ -21,19 +21,21 @@ namespace BlogService.API.Controllers;
 public sealed class EngagementController : ControllerBase
 {
     private readonly EngagementService _engagement;
+    private readonly AchievementService _achievements;
     private readonly IAuthContext _auth;
     private readonly AppDbContext _db;
 
-    public EngagementController(EngagementService engagement, IAuthContext auth, AppDbContext db)
+    public EngagementController(EngagementService engagement, AchievementService achievements, IAuthContext auth, AppDbContext db)
     {
         _engagement = engagement;
+        _achievements = achievements;
         _auth = auth;
         _db = db;
     }
 
     private Guid UserId => _auth.Current.UserId;
 
-    /// <summary>Set/swap/remove a like or dislike on a published post.</summary>
+    /// <summary>Set/swap/remove a reaction on a published post: like|dislike|love|helpful|not_helpful.</summary>
     [HttpPut("posts/{postId:guid}/reaction")]
     [ProducesResponseType(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
@@ -41,7 +43,10 @@ public sealed class EngagementController : ControllerBase
     public async Task<IActionResult> React(Guid postId, [FromBody] ReactionRequest request, CancellationToken ct)
     {
         var result = await _engagement.ReactAsync(postId, UserId, request.Type, ct);
-        if (result is null) return request.Type is "like" or "dislike" ? NotFound() : BadRequest();
+        if (result is null)
+            return request.Type is "like" or "dislike" or "love" or "helpful" or "not_helpful"
+                ? NotFound() : BadRequest();
+        await _achievements.EvaluateAsync(UserId, ct);
         return Ok(new { likeCount = result.Value.Likes, dislikeCount = result.Value.Dislikes, myReaction = result.Value.Mine });
     }
 
@@ -88,6 +93,21 @@ public sealed class EngagementController : ControllerBase
         return Ok(new { items = result, page, pageSize, total });
     }
 
+    /// <summary>Record a share of a published post (S22/S24).</summary>
+    [HttpPost("posts/{postId:guid}/share")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> Share(Guid postId, [FromBody] ShareRequest request, CancellationToken ct)
+    {
+        var ok = await _engagement.SharePostAsync(postId, UserId, request.Platform, ct);
+        if (!ok) return NotFound();
+        await _achievements.EvaluateAsync(UserId, ct);
+        var count = await _db.Posts.AsNoTracking().Where(p => p.Id == postId)
+            .Select(p => p.ShareCount).FirstAsync(ct);
+        return Ok(new { shareCount = count });
+    }
+
     /// <summary>Toggle follow on a blog member.</summary>
     [HttpPut("authors/{userId:guid}/follow")]
     [ProducesResponseType(StatusCodes.Status200OK)]
@@ -97,7 +117,31 @@ public sealed class EngagementController : ControllerBase
     {
         var state = await _engagement.ToggleFollowAsync(UserId, userId, ct);
         if (state is null) return userId == UserId ? BadRequest() : NotFound();
+        await _achievements.EvaluateAsync(userId, ct);
         return Ok(new { following = state.Value });
+    }
+
+    /// <summary>Members who follow the caller.</summary>
+    [HttpGet("me/followers")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    public async Task<IActionResult> Followers([FromQuery] int page = 1, [FromQuery] int pageSize = 20, CancellationToken ct = default)
+    {
+        page = Math.Max(1, page);
+        pageSize = Math.Clamp(pageSize, 1, 50);
+        var query = _db.Follows.AsNoTracking().Where(f => f.FolloweeId == UserId);
+        var total = await query.CountAsync(ct);
+        var followerIds = await query.OrderByDescending(f => f.CreatedAt)
+            .Skip((page - 1) * pageSize).Take(pageSize)
+            .Select(f => f.FollowerId).ToListAsync(ct);
+        var members = await _db.BlogMembers.AsNoTracking()
+            .Where(m => followerIds.Contains(m.Id))
+            .ToListAsync(ct);
+        var items = followerIds.Select(id =>
+        {
+            var m = members.FirstOrDefault(x => x.Id == id);
+            return new { id, username = m?.Username, displayName = m?.DisplayName, avatarUrl = m?.AvatarUrl };
+        });
+        return Ok(new { items, page, pageSize, total });
     }
 
     /// <summary>Feed of posts from followed authors.</summary>
@@ -121,3 +165,4 @@ public sealed class EngagementController : ControllerBase
 }
 
 public sealed record ReactionRequest(string Type);
+public sealed record ShareRequest(string Platform);

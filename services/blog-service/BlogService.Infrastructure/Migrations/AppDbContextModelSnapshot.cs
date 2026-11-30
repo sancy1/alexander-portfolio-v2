@@ -23,6 +23,44 @@ namespace BlogService.Infrastructure.Migrations
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
 
+            modelBuilder.Entity("BlogService.Domain.Entities.Achievement", b =>
+                {
+                    b.Property<string>("Key")
+                        .HasColumnType("varchar(50)")
+                        .HasColumnName("key");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamptz")
+                        .HasColumnName("created_at")
+                        .HasDefaultValueSql("now()");
+
+                    b.Property<string>("Description")
+                        .HasColumnType("text")
+                        .HasColumnName("description");
+
+                    b.Property<string>("Metric")
+                        .IsRequired()
+                        .HasColumnType("varchar(20)")
+                        .HasColumnName("metric");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasColumnType("varchar(120)")
+                        .HasColumnName("name");
+
+                    b.Property<long>("Threshold")
+                        .HasColumnType("bigint")
+                        .HasColumnName("threshold");
+
+                    b.HasKey("Key");
+
+                    b.ToTable("achievements", "blog", t =>
+                        {
+                            t.HasCheckConstraint("chk_achievements_metric", "metric IN ('posts','followers','reads','comments','likes','shares')");
+                        });
+                });
+
             modelBuilder.Entity("BlogService.Domain.Entities.AnalyticsEvent", b =>
                 {
                     b.Property<Guid>("Id")
@@ -286,6 +324,33 @@ namespace BlogService.Infrastructure.Migrations
                     b.ToTable("api_key_usage_daily", "blog");
                 });
 
+            modelBuilder.Entity("BlogService.Domain.Entities.BlockedUser", b =>
+                {
+                    b.Property<Guid>("BlockerId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("blocker_id");
+
+                    b.Property<Guid>("BlockedId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("blocked_id");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamptz")
+                        .HasColumnName("created_at")
+                        .HasDefaultValueSql("now()");
+
+                    b.HasKey("BlockerId", "BlockedId");
+
+                    b.HasIndex("BlockedId")
+                        .HasDatabaseName("ix_blocked_users_blocked");
+
+                    b.ToTable("blocked_users", "blog", t =>
+                        {
+                            t.HasCheckConstraint("chk_blocked_not_self", "blocker_id <> blocked_id");
+                        });
+                });
+
             modelBuilder.Entity("BlogService.Domain.Entities.BlogMember", b =>
                 {
                     b.Property<Guid>("Id")
@@ -324,6 +389,12 @@ namespace BlogService.Infrastructure.Migrations
                         .HasColumnType("boolean")
                         .HasDefaultValue(false)
                         .HasColumnName("is_author");
+
+                    b.Property<bool>("IsModerator")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false)
+                        .HasColumnName("is_moderator");
 
                     b.Property<string>("NormalizedUsername")
                         .IsRequired()
@@ -590,6 +661,22 @@ namespace BlogService.Infrastructure.Migrations
                         .HasColumnType("timestamptz")
                         .HasColumnName("deleted_at");
 
+                    b.Property<DateTime?>("EditedAt")
+                        .HasColumnType("timestamptz")
+                        .HasColumnName("edited_at");
+
+                    b.Property<bool>("IsPinned")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false)
+                        .HasColumnName("is_pinned");
+
+                    b.Property<int>("LikeCount")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0)
+                        .HasColumnName("like_count");
+
                     b.Property<Guid?>("ParentId")
                         .HasColumnType("uuid")
                         .HasColumnName("parent_id");
@@ -623,6 +710,42 @@ namespace BlogService.Infrastructure.Migrations
                     b.ToTable("comments", "blog", t =>
                         {
                             t.HasCheckConstraint("chk_comments_status", "status IN ('visible','hidden','deleted')");
+                        });
+                });
+
+            modelBuilder.Entity("BlogService.Domain.Entities.CommentReaction", b =>
+                {
+                    b.Property<Guid>("CommentId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("comment_id");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("user_id");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamptz")
+                        .HasColumnName("created_at")
+                        .HasDefaultValueSql("now()");
+
+                    b.Property<string>("Type")
+                        .IsRequired()
+                        .HasColumnType("varchar(10)")
+                        .HasColumnName("type");
+
+                    b.Property<DateTime?>("UpdatedAt")
+                        .HasColumnType("timestamptz")
+                        .HasColumnName("updated_at");
+
+                    b.HasKey("CommentId", "UserId");
+
+                    b.HasIndex("UserId")
+                        .HasDatabaseName("ix_comment_reactions_user");
+
+                    b.ToTable("comment_reactions", "blog", t =>
+                        {
+                            t.HasCheckConstraint("chk_comment_reactions_type", "type IN ('like','dislike')");
                         });
                 });
 
@@ -859,6 +982,58 @@ namespace BlogService.Infrastructure.Migrations
                     b.ToTable("media_assets", "blog");
                 });
 
+            modelBuilder.Entity("BlogService.Domain.Entities.ModerationAction", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("id")
+                        .HasDefaultValueSql("gen_random_uuid()");
+
+                    b.Property<string>("Action")
+                        .IsRequired()
+                        .HasColumnType("varchar(20)")
+                        .HasColumnName("action");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamptz")
+                        .HasColumnName("created_at")
+                        .HasDefaultValueSql("now()");
+
+                    b.Property<Guid>("ModeratorId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("moderator_id");
+
+                    b.Property<string>("Reason")
+                        .HasColumnType("varchar(500)")
+                        .HasColumnName("reason");
+
+                    b.Property<Guid>("TargetId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("target_id");
+
+                    b.Property<string>("TargetType")
+                        .IsRequired()
+                        .HasColumnType("varchar(20)")
+                        .HasColumnName("target_type");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CreatedAt")
+                        .HasDatabaseName("ix_moderation_actions_time");
+
+                    b.HasIndex("TargetType", "TargetId")
+                        .HasDatabaseName("ix_moderation_actions_target");
+
+                    b.ToTable("moderation_actions", "blog", t =>
+                        {
+                            t.HasCheckConstraint("chk_moderation_action", "action IN ('remove','restore','warn','suspend','unsuspend','hide','unhide')");
+
+                            t.HasCheckConstraint("chk_moderation_target_type", "target_type IN ('post','comment','user')");
+                        });
+                });
+
             modelBuilder.Entity("BlogService.Domain.Entities.NewsletterSubscription", b =>
                 {
                     b.Property<Guid>("Id")
@@ -888,13 +1063,13 @@ namespace BlogService.Infrastructure.Migrations
                         .HasColumnType("varchar(320)")
                         .HasColumnName("email");
 
-                    b.Property<DateTime?>("UnsubscribedAt")
-                        .HasColumnType("timestamptz")
-                        .HasColumnName("unsubscribed_at");
-
                     b.Property<string>("UnsubscribeToken")
                         .HasColumnType("varchar(100)")
                         .HasColumnName("unsubscribe_token");
+
+                    b.Property<DateTime?>("UnsubscribedAt")
+                        .HasColumnType("timestamptz")
+                        .HasColumnName("unsubscribed_at");
 
                     b.Property<Guid?>("UserId")
                         .HasColumnType("uuid")
@@ -905,13 +1080,13 @@ namespace BlogService.Infrastructure.Migrations
                     b.HasIndex("ConfirmToken")
                         .HasDatabaseName("ix_newsletter_token");
 
-                    b.HasIndex("UnsubscribeToken")
-                        .HasDatabaseName("ix_newsletter_unsub_token");
-
                     b.HasIndex("Email")
                         .IsUnique()
                         .HasDatabaseName("ux_newsletter_email")
                         .HasFilter("unsubscribed_at IS NULL");
+
+                    b.HasIndex("UnsubscribeToken")
+                        .HasDatabaseName("ix_newsletter_unsub_token");
 
                     b.ToTable("newsletter_subscriptions", "blog");
                 });
@@ -1446,7 +1621,7 @@ namespace BlogService.Infrastructure.Migrations
 
                     b.ToTable("post_reactions", "blog", t =>
                         {
-                            t.HasCheckConstraint("chk_reactions_type", "type IN ('like','dislike')");
+                            t.HasCheckConstraint("chk_reactions_type", "type IN ('like','dislike','love','helpful','not_helpful')");
                         });
                 });
 
@@ -1611,6 +1786,12 @@ namespace BlogService.Infrastructure.Migrations
                         .HasColumnName("last_read_at")
                         .HasDefaultValueSql("now()");
 
+                    b.Property<int>("Progress")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0)
+                        .HasColumnName("progress");
+
                     b.Property<int>("ReadCount")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("integer")
@@ -1754,6 +1935,49 @@ namespace BlogService.Infrastructure.Migrations
                     b.ToTable("scheduled_publications", "blog");
                 });
 
+            modelBuilder.Entity("BlogService.Domain.Entities.Share", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("id")
+                        .HasDefaultValueSql("gen_random_uuid()");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamptz")
+                        .HasColumnName("created_at")
+                        .HasDefaultValueSql("now()");
+
+                    b.Property<string>("Platform")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("varchar(20)")
+                        .HasDefaultValue("link")
+                        .HasColumnName("platform");
+
+                    b.Property<Guid>("PostId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("post_id");
+
+                    b.Property<Guid?>("UserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("user_id");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("PostId")
+                        .HasDatabaseName("ix_shares_post");
+
+                    b.HasIndex("UserId", "CreatedAt")
+                        .HasDatabaseName("ix_shares_user");
+
+                    b.ToTable("shares", "blog", t =>
+                        {
+                            t.HasCheckConstraint("chk_shares_platform", "platform IN ('link','twitter','facebook','linkedin','copy')");
+                        });
+                });
+
             modelBuilder.Entity("BlogService.Domain.Entities.Tag", b =>
                 {
                     b.Property<Guid>("Id")
@@ -1821,6 +2045,30 @@ namespace BlogService.Infrastructure.Migrations
                         });
                 });
 
+            modelBuilder.Entity("BlogService.Domain.Entities.UserAchievement", b =>
+                {
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("user_id");
+
+                    b.Property<string>("AchievementKey")
+                        .HasColumnType("varchar(50)")
+                        .HasColumnName("achievement_key");
+
+                    b.Property<DateTime>("EarnedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamptz")
+                        .HasColumnName("earned_at")
+                        .HasDefaultValueSql("now()");
+
+                    b.HasKey("UserId", "AchievementKey");
+
+                    b.HasIndex("AchievementKey")
+                        .HasDatabaseName("ix_user_achievements_key");
+
+                    b.ToTable("user_achievements", "blog");
+                });
+
             modelBuilder.Entity("BlogService.Domain.Entities.UserSettings", b =>
                 {
                     b.Property<Guid>("UserId")
@@ -1834,6 +2082,12 @@ namespace BlogService.Infrastructure.Migrations
                         .HasColumnType("varchar(20)")
                         .HasDefaultValue("newest")
                         .HasColumnName("default_sort");
+
+                    b.Property<bool>("HideAnalytics")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false)
+                        .HasColumnName("hide_analytics");
 
                     b.Property<bool>("NewsletterOptIn")
                         .ValueGeneratedOnAdd()

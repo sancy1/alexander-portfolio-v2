@@ -154,6 +154,20 @@ func main() {
 			Enabled:    apiKey != "",
 			PathPrefix: "/api/v1", // Blog-service uses /api/v1/outbox
 		},
+		{
+			Name:       "ai-studio",
+			URL:        getEnvOrDefault("AI_STUDIO_URL", "http://localhost:5291"),
+			APIKey:     apiKey,
+			Enabled:    apiKey != "",
+			PathPrefix: "/api/v1", // AI Studio uses /api/v1/outbox
+		},
+		{
+			Name:       "risk-service",
+			URL:        getEnvOrDefault("RISK_SERVICE_URL", "http://localhost:5292"),
+			APIKey:     apiKey,
+			Enabled:    apiKey != "",
+			PathPrefix: "/api/v1", // Risk service uses /api/v1/outbox
+		},
 	}
 
 	// Newsletter email pipeline (blog.newsletter.* → SMTP/SES). Degrades to a

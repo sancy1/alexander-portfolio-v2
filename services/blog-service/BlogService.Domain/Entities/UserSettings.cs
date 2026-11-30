@@ -11,5 +11,7 @@ public sealed class UserSettings
     public string DefaultSort { get; set; } = "newest";   // newest|popular|trending|oldest
     public bool ShowReadingTime { get; set; } = true;
     public bool NewsletterOptIn { get; set; }
+    /// <summary>When true the user's analytics are excluded from public aggregates (S26).</summary>
+    public bool HideAnalytics { get; set; }
     public DateTime? UpdatedAt { get; set; }
 }

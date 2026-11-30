@@ -14,6 +14,9 @@ public sealed class Comment
     public string BodyHtml { get; set; } = string.Empty;   // sanitized
     public string BodyText { get; set; } = string.Empty;   // plain text for counts/search
     public string Status { get; set; } = "visible";        // visible | hidden | deleted
+    public int LikeCount { get; set; }                     // comment_reactions like count (S23)
+    public bool IsPinned { get; set; }                     // pinned by post author/mod (S23)
+    public DateTime? EditedAt { get; set; }                // last owner edit (S23)
     public DateTime CreatedAt { get; set; }
     public DateTime? UpdatedAt { get; set; }
     public DateTime? DeletedAt { get; set; }

@@ -4,6 +4,9 @@
 //           outbox emission, all inside one resilient transaction (S07).
 // spec:     BLOG_SCHEMA_MERGED.md 4.3; plan S07 items 3-5.
 
+using System.Data;
+using System.Runtime.CompilerServices;
+using System.Text;
 using System.Text.RegularExpressions;
 using BlogService.Application.Interfaces;
 using BlogService.Application.Interfaces.Messaging;
@@ -442,6 +445,88 @@ public sealed class PostService
             .ToListAsync(ct);
 
         return (items, total);
+    }
+
+    /// <summary>
+    /// Full-text + trigram search over published posts (S20). Uses the
+    /// search_vector tsvector column with websearch_to_tsquery, falling back to
+    /// pg_trgm similarity on title/slug. Returns null for empty/oversized queries.
+    /// </summary>
+    public async Task<(IReadOnlyList<Post> Items, int Total)?> SearchPublishedAsync(
+        string q, int page, int pageSize, Guid? categoryId, Guid? tagId, CancellationToken ct = default)
+    {
+        var term = q.Trim();
+        if (term.Length == 0 || term.Length > 200) return null;
+        page = Math.Max(1, page);
+        pageSize = Math.Clamp(pageSize, 1, 50);
+
+        var where = new StringBuilder(@"
+WHERE p.status = 'published' AND p.is_deleted = false
+  AND (p.search_vector @@ websearch_to_tsquery('english', {0})
+       OR p.title % {0} OR p.slug % {0})");
+        var args = new List<object?> { term };
+        if (categoryId is not null)
+        {
+            where.Append($" AND p.category_id = {{{args.Count}}}");
+            args.Add(categoryId.Value);
+        }
+        if (tagId is not null)
+        {
+            where.Append($" AND EXISTS (SELECT 1 FROM blog.post_tags pt WHERE pt.post_id = p.id AND pt.tag_id = {{{args.Count}}})");
+            args.Add(tagId.Value);
+        }
+
+        var countSql = $"SELECT COUNT(*)::int FROM blog.posts p {where}";
+        var total = await _db.Database
+            .SqlQuery<int>(FormattableStringFactory.Create(countSql, args.ToArray()))
+            .FirstAsync(ct);
+
+        var listSql = $@"
+SELECT p.* FROM blog.posts p {where}
+ORDER BY ts_rank(p.search_vector, websearch_to_tsquery('english', {{0}})) DESC,
+         similarity(p.title, {{0}}) DESC,
+         p.published_at DESC
+LIMIT {{{args.Count}}} OFFSET {{{args.Count + 1}}}";
+        var listArgs = args.Concat(new object?[] { pageSize, (page - 1) * pageSize }).ToArray();
+        var items = await _db.Posts
+            .FromSqlRaw(listSql, listArgs)
+            .AsNoTracking()
+            .ToListAsync(ct);
+        return (items, total);
+    }
+
+    /// <summary>"Did you mean" title suggestions via pg_trgm similarity (S20).</summary>
+    public async Task<IReadOnlyList<string>> SuggestTitlesAsync(string q, int limit, CancellationToken ct = default)
+    {
+        var term = q.Trim();
+        if (term.Length < 3 || term.Length > 200) return Array.Empty<string>();
+        limit = Math.Clamp(limit, 1, 10);
+
+        var conn = _db.Database.GetDbConnection();
+        var wasOpen = conn.State == ConnectionState.Open;
+        if (!wasOpen) await conn.OpenAsync(ct);
+        try
+        {
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandText = @"
+SELECT title FROM blog.posts
+WHERE status = 'published' AND is_deleted = false AND title % @q
+ORDER BY similarity(title, @q) DESC
+LIMIT @lim";
+            var pTerm = cmd.CreateParameter(); pTerm.ParameterName = "q"; pTerm.Value = term;
+            cmd.Parameters.Add(pTerm);
+            var pLim = cmd.CreateParameter(); pLim.ParameterName = "lim"; pLim.Value = limit;
+            cmd.Parameters.Add(pLim);
+
+            var list = new List<string>();
+            await using var reader = await cmd.ExecuteReaderAsync(ct);
+            while (await reader.ReadAsync(ct)) list.Add(reader.GetString(0));
+            return list;
+        }
+        finally
+        {
+            if (!wasOpen) await conn.CloseAsync();
+        }
     }
 
     /// <summary>Public article by slug — published only. Includes author member + TOC headings.</summary>

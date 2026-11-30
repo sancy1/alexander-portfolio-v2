@@ -1,0 +1,60 @@
+name: Deploy AI Search Service
+
+on:
+  push:
+    paths:
+      - 'services/ai-search-service/**'
+      - '.github/workflows/deploy-ai-search-service.yml'
+    branches:
+      - main
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository_owner }}/ai-search-service
+
+jobs:
+  check-secrets:
+    runs-on: ubuntu-latest
+    outputs:
+      has_render: ${{ steps.check.outputs.has_render }}
+    steps:
+      - id: check
+        run: |
+          if [ -n "${{ secrets.RENDER_AI_SEARCH_SERVICE_ID }}" ] && [ -n "${{ secrets.RENDER_API_KEY }}" ]; then
+            echo "has_render=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_render=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::RENDER_AI_SEARCH_SERVICE_ID or RENDER_API_KEY not set — skipping Render deploy"
+          fi
+
+  build-and-deploy:
+    needs: check-secrets
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Log in to Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and Push Docker Image
+        run: |
+          cd services/ai-search-service
+          docker build -t ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ github.sha }} -f Dockerfile .
+          docker push ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ github.sha }}
+
+      - name: Deploy to Render
+        if: needs.check-secrets.outputs.has_render == 'true'
+        run: |
+          curl -X POST \
+            "https://api.render.com/v1/services/${{ secrets.RENDER_AI_SEARCH_SERVICE_ID }}/deploys" \
+            -H "Authorization: Bearer ${{ secrets.RENDER_API_KEY }}" \
+            -H "Content-Type: application/json" \
+            -d '{"clearCache":"do_not_clear"}' \
+            -f

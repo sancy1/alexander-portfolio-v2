@@ -65,10 +65,10 @@ func NewEventIngestHandler(processor EventProcessor) *IngestRequestHandler {
 // @Failure 500 {object} map[string]string
 // @Router /api/v1/events/ingest [post]
 func (h *IngestRequestHandler) Ingest(c *gin.Context) {
-	// Event ingest is reserved for producers (auth-service). Per-consumer keys
+	// Event ingest is reserved for producers (auth-service, ai-search-service). Per-consumer keys
 	// are bound to their identity; the legacy shared key is accepted during
 	// migration. Any other bound identity is rejected.
-	if identity := middleware.CallerIdentity(c); identity != "" && identity != "auth-service" {
+	if identity := middleware.CallerIdentity(c); identity != "" && identity != "auth-service" && identity != "ai-search-service" {
 		logger.Warn("Rejected event ingest from non-producer identity",
 			zap.String("identity", identity),
 			zap.String("client_ip", c.ClientIP()))

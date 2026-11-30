@@ -89,6 +89,20 @@ Legend: 🔴 required · 🟡 required in production · ⚪ optional
 | `FREE_DAILY_TOKENS` / `FREE_MONTHLY_TOKENS` / `FREE_DAILY_JOBS` | ⚪ | Free-tier quotas. |
 | `CORS_ALLOWED_ORIGINS` | 🟡 | Browser origins. |
 
+## ai-search-service (`services/ai-search-service/.env`)
+
+| Variable | Req | Notes |
+| -------- | --- | ----- |
+| `DATABASE_URL` | 🔴 | `postgresql+asyncpg://` DSN, `ai_search` schema role. |
+| `JWT_SECRET`, `JWKS_URL`, `JWT_ALLOW_HS256` | 🔴/🟡 | Admin JWT validation (same as ai-studio). |
+| `INTER_SERVICE_API_KEY` | 🔴 | Knowledge push API + notification ingest. |
+| `PROVIDER_KEY_MASTER_KEY` | 🟡 | Fernet key for DB-stored provider credentials (`python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`). |
+| `EMBEDDING_DIMENSIONS` | 🟡 | Must match the enabled embedding model (default 1536). Changing requires migration + reindex. |
+| `OPENAI_API_KEY` / `GROQ_API_KEY` / `OPENROUTER_API_KEY` / … | 🟡 | Env-fallback provider keys; admin can also add encrypted keys via `/admin`. |
+| `BLOG_SERVICE_URL` / `RISK_SERVICE_URL` / `NOTIFICATION_SERVICE_URL` | 🔴/🟡 | Downstream calls. |
+| `SITE_BASE_URL` | 🟡 | Public site base for result links. |
+| `CORS_ALLOWED_ORIGINS` | 🟡 | Browser origins (widget). |
+
 ## api-gateway (`api-gateway` — env at runtime, not .env)
 
 | Variable | Req | Notes |

@@ -156,3 +156,75 @@ services:
         sync: false
       - key: AI_RUN_WORKERS
         value: "true"
+
+  - type: web
+    name: ai-search-service
+    runtime: docker
+    repo: https://github.com/sancy1/alexander-portfolio-v2
+    branch: main
+    dockerfilePath: ./services/ai-search-service/Dockerfile
+    dockerContext: ./services/ai-search-service
+    envVars:
+      - key: DATABASE_URL
+        sync: false           # Neon DSN, ai_search schema role (pgvector enabled)
+      - key: JWT_SECRET
+        sync: false           # must match auth-service JWT_SECRET
+      - key: JWKS_URL
+        value: https://alexander-portfolio-authservice.onrender.com/.well-known/jwks.json
+      - key: INTER_SERVICE_API_KEY
+        sync: false
+      - key: PROVIDER_KEY_MASTER_KEY
+        sync: false           # Fernet key for DB-stored provider credentials
+      - key: EMBEDDING_DIMENSIONS
+        value: "1536"
+      - key: OPENAI_API_KEY
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false
+      - key: OPENROUTER_API_KEY
+        sync: false
+      - key: BLOG_SERVICE_URL
+        sync: false
+      - key: RISK_SERVICE_URL
+        sync: false
+      - key: NOTIFICATION_SERVICE_URL
+        sync: false
+      - key: SITE_BASE_URL
+        sync: false
+      - key: CORS_ALLOWED_ORIGINS
+        sync: false
+      - key: AI_RUN_WORKERS
+        value: "false"        # dedicated ai-search-workers service handles indexing
+
+  # Indexer worker: polls content_sources and re-indexes on interval.
+  - type: worker
+    name: ai-search-workers
+    runtime: docker
+    repo: https://github.com/sancy1/alexander-portfolio-v2
+    branch: main
+    dockerfilePath: ./services/ai-search-service/Dockerfile
+    dockerContext: ./services/ai-search-service
+    dockerCommand: python -m workers.indexer
+    envVars:
+      - key: DATABASE_URL
+        sync: false
+      - key: JWT_SECRET
+        sync: false           # required by Settings even though the worker does not validate JWTs
+      - key: INTER_SERVICE_API_KEY
+        sync: false
+      - key: PROVIDER_KEY_MASTER_KEY
+        sync: false
+      - key: EMBEDDING_DIMENSIONS
+        value: "1536"
+      - key: OPENAI_API_KEY
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false
+      - key: OPENROUTER_API_KEY
+        sync: false
+      - key: BLOG_SERVICE_URL
+        sync: false
+      - key: NOTIFICATION_SERVICE_URL
+        sync: false
+      - key: SITE_BASE_URL
+        sync: false

@@ -52,6 +52,8 @@ public sealed class BlogMemberConfiguration : IEntityTypeConfiguration<BlogMembe
             .HasDefaultValue("active");
         builder.Property(e => e.IsAuthor).HasColumnName("is_author").HasColumnType("boolean").IsRequired()
             .HasDefaultValue(false);
+        builder.Property(e => e.IsModerator).HasColumnName("is_moderator").HasColumnType("boolean").IsRequired()
+            .HasDefaultValue(false);
 
         builder.Property(e => e.SyncedAt).HasColumnName("synced_at").HasColumnType("timestamptz").IsRequired();
         builder.Property(e => e.AuthProvider).HasColumnName("auth_provider").HasColumnType("varchar(20)");

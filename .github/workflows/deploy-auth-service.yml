@@ -23,7 +23,7 @@
 #         with:
 #           fetch-depth: 0
       
-#       - uses: dorny/paths-filter@v3
+#       - uses: dorny/paths-filter@v4
 #         id: changes
 #         with:
 #           filters: |
@@ -158,7 +158,7 @@
 #         with:
 #           fetch-depth: 0
       
-#       - uses: dorny/paths-filter@v3
+#       - uses: dorny/paths-filter@v4
 #         id: changes
 #         with:
 #           filters: |
@@ -289,7 +289,7 @@ jobs:
         with:
           fetch-depth: 0
       
-      - uses: dorny/paths-filter@v3
+      - uses: dorny/paths-filter@v4
         id: changes
         with:
           filters: |

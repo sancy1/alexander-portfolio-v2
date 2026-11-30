@@ -25,7 +25,7 @@ The prototype spec (below) describes **one page with 5 tabs** — but the real p
 | AI studio settings | `ai-studio` → `ai_studio.user_ai_settings` + `generation_rules` | Model prefs, feature toggles, budgets, retention, fallback policy, named generation rules, style profile opt-out | ✅ Rich — per-user JSONB-ish columns |
 | Profile / identity | `auth-service` → `social_users` (full_name, headline, bio, location, website, social_links, username, contact_email, is_available, avatar) | Profile fields + soft-delete/restore | ⚠️ No visibility flags, no notification email prefs |
 | Sessions / security | `auth-service` → token blacklist + JWT | Logout blacklists token; no session list, no 2FA, no password change endpoint | ❌ Missing |
-| Billing / plans | None | — | ❌ Not started |
+| ~~Billing / plans~~ | **REMOVED** — product decision: no paid plans, settings is free for all users | — | ❌ Out of scope |
 | Integrations (OAuth connects) | None | — | ❌ Not started |
 | Theme / appearance | None (frontend only, not persisted) | — | ❌ Missing |
 | Per-service misc | `record-service`, `blog-service`, `activity-service`, `risk-service`, `landing-page-service` | No user-facing settings found | ➖ Nothing yet — will grow |
@@ -50,8 +50,8 @@ The prototype spec (below) describes **one page with 5 tabs** — but the real p
 ┌─────────────────────────────────────────────────────────────────┐
 │ Frontend: /account/settings                                      │
 │  ┌──────────┐ ┌──────────┐ ┌──────────┐ ┌──────────┐ ┌────────┐ │
-│  │ Profile  │ │ Prefs    │ │ Security │ │ Integr.  │ │Billing │ │
-│  │ (auth)   │ │(notif+AI)│ │ (auth)   │ │ (auth)   │ │(future)│ │
+│  │ Profile  │ │ Prefs    │ │ Security │ │ Integr.  │        │
+│  │ (auth)   │ │(notif+AI)│ │ (auth)   │ │ (auth)   │        │
 │  └────┬─────┘ └────┬─────┘ └────┬─────┘ └────┬─────┘ └───┬────┘ │
 │       │            │            │            │           │      │
 │  ┌────▼────────────▼────────────▼────────────▼───────────▼────┐ │
@@ -87,7 +87,7 @@ interface SettingField {
 }
 
 interface SettingsTab {
-  id: string;                     // "profile" | "preferences" | "security" | "integrations" | "billing" | "appearance" | "ai" | ...
+  id: string;                     // "profile" | "preferences" | "security" | "integrations" | "appearance" | "ai" | ...
   label: string;
   icon: string;
   fields: SettingField[];
@@ -104,7 +104,7 @@ The registry is **the single source of truth** for what the Settings UI renders.
 
 ## 3. Per-Service Settings Inventory (what each service must expose)
 
-### 3.1 auth-service — Profile, Security, Sessions, Integrations, Billing
+### 3.1 auth-service — Profile, Security, Sessions, Integrations
 
 **Existing:** `GET/PUT /api/v1/auth/users/profile`, `GET/PUT /api/v1/auth/users/public-profile`, `POST /api/v1/auth/users/avatar`, `DELETE /api/v1/auth/users/account`, `POST /api/v1/auth/users/account/restore`, `GET /api/v1/auth/users/account/status`, `POST /api/v1/auth/logout`.
 
@@ -122,9 +122,6 @@ The registry is **the single source of truth** for what the Settings UI renders.
 | `GET /api/v1/auth/users/integrations` | List connected OAuth apps | New `auth.user_integrations` table |
 | `POST /api/v1/auth/users/integrations/:provider/connect` | OAuth connect flow | GitHub, X, LinkedIn, Google |
 | `DELETE /api/v1/auth/users/integrations/:provider` | Disconnect | Revoke token, delete row |
-| `GET /api/v1/auth/users/billing` | Plan, price, renews_at, invoices | Future — Stripe integration |
-| `POST /api/v1/auth/users/billing/change-plan` | Change plan | Future |
-| `POST /api/v1/auth/users/billing/cancel` | Cancel at period end | Future |
 | `GET /api/v1/auth/users/export` | GDPR data export | Aggregate from all services |
 
 ### 3.2 notification-service — Notification Preferences (exists, needs UI wiring)
@@ -220,7 +217,6 @@ These live in a **new `user_ui_prefs` table** (or localStorage + sync) — they 
 │   ├── Appearance       → user_ui_prefs (theme, colors, density, font)
 │   ├── AI Studio        → ai-studio (models, rules, budgets, style)
 │   ├── Notifications    → notification-service (channels, mutes, quiet hours, digest)
-│   ├── Billing          → auth-service (future — plan, invoices, payment)
 │   └── Danger Zone      → auth-service (delete account, export data, sign out all)
 └── Each tab: service-grouped cards with real endpoints, loading/error states
 ```
@@ -256,7 +252,9 @@ These live in a **new `user_ui_prefs` table** (or localStorage + sync) — they 
 | `GET /api/v1/auth/users/export` — GDPR export | 6h | Returns all user data as JSON download |
 | Username change strategy (redirect map or warning) | 4h | Old `/u/:old` redirects or warns |
 
-### Phase 2 — Integrations & Billing (auth-service)
+### Phase 2 — Integrations (auth-service)
+
+> **Billing removed** — product decision: no paid plans. No Stripe, no invoices, no payment methods.
 
 | Task | Effort | Acceptance |
 |---|---|---|
@@ -265,7 +263,6 @@ These live in a **new `user_ui_prefs` table** (or localStorage + sync) — they 
 | X/Twitter OAuth connect | 4h | Same pattern |
 | LinkedIn OAuth connect | 4h | Same pattern |
 | RSS feed endpoint `/u/:username/feed.xml` | 3h | Generates valid RSS from published posts |
-| Billing: Stripe integration (plan, invoices, payment method) | 16h | Checkout, webhook, invoice list work |
 
 ### Phase 3 — Notification preferences UI wiring (notification-service + frontend)
 
@@ -321,7 +318,6 @@ When a new service is added:
 | `user_notification_preferences` | notification-service | `notification` | Exists — rich prefs |
 | `user_ai_settings` | ai-studio | `ai_studio` | Exists — model/feature/budget prefs |
 | `generation_rules` | ai-studio | `ai_studio` | Exists — named prompt/param rules |
-| `user_billing` | auth-service | `auth` | Plan, invoices, payment method (future) |
 
 ---
 
@@ -376,13 +372,6 @@ PUT  /api/v1/auth/users/ui-prefs
 GET  /api/v1/auth/users/integrations
 POST /api/v1/auth/users/integrations/:provider/connect
 DELETE /api/v1/auth/users/integrations/:provider
-
-# Billing (auth-service — future)
-GET  /api/v1/auth/users/billing
-POST /api/v1/auth/users/billing/change-plan
-POST /api/v1/auth/users/billing/cancel
-GET  /api/v1/auth/users/billing/payment-method
-POST /api/v1/auth/users/billing/setup-intent
 
 # Danger Zone (auth-service)
 GET  /api/v1/auth/users/export
@@ -445,7 +434,6 @@ GET  /api/v1/auth/users/account/status
 | Frontend | `i18next` + `react-i18next` | Internationalization (future) |
 | Backend (.NET) | `Otp.NET` | TOTP 2FA generation/verification |
 | Backend (.NET) | `QRCoder` | QR code generation for 2FA enrollment |
-| Backend (.NET) | `Stripe.net` | Billing integration (future) |
 | Backend (Python) | `pyotp` | TOTP for ai-studio if needed |
 | Backend (Go) | `github.com/pquerna/otp` | TOTP for notification-service if needed |
 
@@ -458,7 +446,7 @@ GET  /api/v1/auth/users/account/status
 3. **Phase 3** — Notification preferences UI (existing backend, just wire UI)
 4. **Phase 4** — AI Studio settings UI (existing backend, just wire UI)
 5. **Phase 1** — Security (password, 2FA, sessions UI)
-6. **Phase 2** — Integrations & Billing (largest effort, can be parallelized)
+6. **Phase 2** — Integrations (largest effort, can be parallelized)
 7. **Phase 6** — Onboard remaining services as they grow
 
 ---
@@ -469,7 +457,9 @@ GET  /api/v1/auth/users/account/status
 
 ### 13.1 What This Feature Is For
 
-Settings is where the member controls **who they are** (profile), **what reaches them** (notification preferences), **how they sign in** (security), **what connects to their account** (integrations), and **what they pay for** (billing). It is the control panel that feeds every other feature — the profile fields here are the same identity shown on the public Community Record, the notification toggles gate the Activity/Notifications feeds, and the billing plan gates AI studio credits.
+> **Note:** The Billing tab and all billing endpoints below are **removed** — product decision: no paid plans, settings is free for all users. Kept here only as historical prototype reference.
+
+Settings is where the member controls **who they are** (profile), **what reaches them** (notification preferences), **how they sign in** (security), and **what connects to their account** (integrations). It is the control panel that feeds every other feature — the profile fields here are the same identity shown on the public Community Record, and the notification toggles gate the Activity/Notifications feeds.
 
 ### 13.2 Page Layout
 

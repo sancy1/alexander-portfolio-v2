@@ -119,8 +119,12 @@ LIMIT {{{args.Count}}} OFFSET {{{args.Count + 1}}}";
         {
             await _outbox.EmitAsync(
                 post.AuthorId, "user", "blog.comment.created", "blog.comment.created",
-                new { commentId = comment.Id, postId, commenterId = authorId, parentId, quarantined = spam }, ct: ct);
+                new { commentId = comment.Id, postId, postTitle = post.Title, postSlug = post.Slug, commenterId = authorId, parentId, quarantined = spam }, ct: ct);
         }
+        // Actor-side: commenter's own timeline.
+        await _outbox.EmitAsync(
+            authorId, "user", "blog.comment.posted", "blog.comment.posted",
+            new { commentId = comment.Id, postId, postTitle = post.Title, postSlug = post.Slug, parentId }, ct: ct);
         if (spam)
         {
             await _outbox.EmitAsync(

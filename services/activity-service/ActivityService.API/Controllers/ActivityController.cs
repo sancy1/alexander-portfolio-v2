@@ -44,6 +44,22 @@ public sealed class ActivityController : ControllerBase
         return Ok(result);
     }
 
+    /// <summary>Feed items grouped into Today/Yesterday/This week/date buckets.</summary>
+    [HttpGet("day-groups")]
+    public async Task<IActionResult> DayGroups(
+        [FromQuery] string? type,
+        [FromQuery] string? q,
+        [FromQuery] string? cursor,
+        [FromQuery] int limit = 60,
+        CancellationToken ct = default)
+    {
+        var userId = _auth.Current.UserId;
+        if (userId == Guid.Empty) return Unauthorized();
+
+        var result = await _query.GetDayGroupsAsync(userId, type, q, cursor, limit, ct);
+        return Ok(new { groups = result });
+    }
+
     /// <summary>Period-scoped stat counters for the 4 stat cards.</summary>
     [HttpGet("stats")]
     public async Task<IActionResult> Stats(

@@ -37,10 +37,16 @@ public sealed record ActivityTrendPointDto(string Date, int Count);
 /// <summary>One category slice for the breakdown widget.</summary>
 public sealed record ActivityBreakdownItemDto(string Category, int Count, double Pct);
 
+/// <summary>A day-bucketed group of feed items (Today/Yesterday/This week/date).</summary>
+public sealed record ActivityDayGroupDto(string Label, List<ActivityItemDto> Items);
+
 /// <summary>Read-side queries for the member activity timeline.</summary>
 public interface IActivityQueryService
 {
     Task<ActivityFeedResult> GetFeedAsync(
+        Guid userId, string? type, string? q, string? cursor, int limit, CancellationToken ct = default);
+
+    Task<IReadOnlyList<ActivityDayGroupDto>> GetDayGroupsAsync(
         Guid userId, string? type, string? q, string? cursor, int limit, CancellationToken ct = default);
 
     Task<ActivityStatsDto> GetStatsAsync(Guid userId, string period, CancellationToken ct = default);

@@ -17,6 +17,11 @@ public class RateLimitingMiddleware
 
     private static readonly RateRule[] Rules =
     [
+        // Specific subpaths first — FirstOrDefault wins on prefix match order.
+        new("/api/v1/activity/stats", 60, TimeSpan.FromMinutes(1), true),
+        new("/api/v1/activity/trend", 60, TimeSpan.FromMinutes(1), true),
+        new("/api/v1/activity/breakdown", 60, TimeSpan.FromMinutes(1), true),
+        new("/api/v1/activity/day-groups", 60, TimeSpan.FromMinutes(1), true),
         new("/api/v1/activity", 120, TimeSpan.FromMinutes(1), true),
         new("/api/v1/health", 60, TimeSpan.FromMinutes(1), false),
     ];

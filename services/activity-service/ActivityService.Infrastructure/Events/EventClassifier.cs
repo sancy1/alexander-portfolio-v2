@@ -2,6 +2,7 @@
 // Purpose: Maps (sourceService, eventType) → activity classification.
 //          Table-driven so new services/events are added by extending the map.
 //          Unmapped events fall back to system/unmapped — never dropped.
+//          Rules verified against actual producer emitters (2026-11-30 audit).
 
 using System.Text.Json;
 
@@ -19,7 +20,7 @@ public sealed record ActivityClassification(
     string? TargetLabel);
 
 /// <summary>
-/// Static classifier. Each rule: eventType pattern → category, subtype, title/meta
+/// Static classifier. Each rule: eventType → category, subtype, title/meta
 /// templates with {field} placeholders resolved from the event payload.
 /// </summary>
 public static class EventClassifier
@@ -34,67 +35,98 @@ public static class EventClassifier
 
     // ---- Rule table -------------------------------------------------------
     // Key: "sourceService|eventType" (sourceService may be "*" for global match).
+    // Verified against producer emitters — see docs/new tasks/activity-center-design.md §3.
     private static readonly Dictionary<string, Rule> Rules = new(StringComparer.OrdinalIgnoreCase)
     {
-        // ---- auth-service: account lifecycle ----
+        // ---- auth-service: account lifecycle & security ----
         ["auth-service|social.user.registered"] = new("system", "account_created",
             "Joined the platform", null, null, null),
         ["auth-service|social.user.loggedin"] = new("system", "signed_in",
             "Signed in", null, null, null),
-        ["auth-service|social.user.profile_updated"] = new("system", "profile_updated",
-            "Updated profile", null, "user", P("userId", "displayName")),
+        ["auth-service|social.user.public_profile_updated"] = new("system", "profile_updated",
+            "Updated public profile", null, "user", P("userId", "displayName")),
         ["auth-service|social.user.soft_deleted"] = new("system", "account_deleted",
             "Account scheduled for deletion", null, null, null),
         ["auth-service|social.user.permanently_deleted"] = new("system", "account_deleted",
             "Account permanently deleted", null, null, null),
-        ["auth-service|admin.loggedin"] = new("system", "signed_in",
-            "Signed in", null, null, null),
-        ["auth-service|admin.loggedout"] = new("system", "signed_out",
-            "Signed out", null, null, null),
         ["auth-service|admin.registered"] = new("system", "account_created",
             "Admin account created", null, null, null),
+        ["auth-service|admin.loggedout"] = new("system", "signed_out",
+            "Signed out", null, null, null),
         ["auth-service|admin.profile.updated"] = new("system", "profile_updated",
             "Updated admin profile", null, null, null),
+        ["auth-service|admin.public_profile_updated"] = new("system", "profile_updated",
+            "Updated public profile", null, null, null),
+        ["auth-service|admin.password.changed"] = new("system", "password_changed",
+            "Changed password", null, null, null),
+        ["auth-service|admin.account.soft_deleted"] = new("system", "account_deleted",
+            "Admin account scheduled for deletion", null, null, null),
+        ["auth-service|admin.account.permanently_deleted"] = new("system", "account_deleted",
+            "Admin account permanently deleted", null, null, null),
         ["auth-service|security.failed_login"] = new("system", "security_alert",
             "Failed login attempt", null, null, null),
         ["auth-service|security.failed_oauth"] = new("system", "security_alert",
             "Failed social login", null, null, null),
+        ["auth-service|security.failed_password_reset"] = new("system", "security_alert",
+            "Failed password reset attempt", null, null, null),
+        ["auth-service|security.password_reset"] = new("system", "password_reset",
+            "Password reset completed", null, null, null),
+        ["auth-service|security.failed_password_change"] = new("system", "security_alert",
+            "Failed password change attempt", null, null, null),
+        ["auth-service|user.unblocked"] = new("system", "unblocked",
+            "Account unblocked", null, "user", P("userId", "displayName")),
 
         // ---- blog-service: writing / reading / social ----
-        ["blog-service|post.published"] = new("writing", "post_published",
-            "Published \"{title}\"", "{category}", "post", P("postId", "title")),
-        ["blog-service|post.draft_saved"] = new("writing", "draft_saved",
-            "Saved draft \"{title}\"", null, "post", P("postId", "title")),
-        ["blog-service|post.created"] = new("writing", "post_created",
-            "Created \"{title}\"", null, "post", P("postId", "title")),
-        ["blog-service|post.updated"] = new("writing", "post_updated",
-            "Updated \"{title}\"", null, "post", P("postId", "title")),
-        ["blog-service|post.deleted"] = new("writing", "post_deleted",
+        // Actor-side events (userId = the person who did the thing).
+        ["blog-service|blog.post.created"] = new("writing", "post_created",
+            "Created \"{title}\"", "{status}", "post", P("postId", "title")),
+        ["blog-service|blog.post.updated"] = new("writing", "post_updated",
+            "Updated \"{title}\"", "{status}", "post", P("postId", "title")),
+        ["blog-service|blog.post.deleted"] = new("writing", "post_deleted",
             "Deleted \"{title}\"", null, "post", P("postId", "title")),
-        ["blog-service|comment.created"] = new("social", "comment_posted",
-            "Replied on \"{postTitle}\"", null, "comment", P("commentId", "postTitle")),
-        ["blog-service|comment.received"] = new("social", "comment_received",
-            "New comment on \"{postTitle}\"", "{preview}", "comment", P("commentId", "postTitle")),
-        ["blog-service|reaction.created"] = new("social", "liked",
-            "Liked \"{postTitle}\"", null, "post", P("postId", "postTitle")),
-        ["blog-service|reaction.removed"] = new("social", "unliked",
-            "Removed like on \"{postTitle}\"", null, "post", P("postId", "postTitle")),
-        ["blog-service|post.bookmarked"] = new("reading", "saved",
+        ["blog-service|blog.post.published"] = new("writing", "post_published",
+            "Published \"{title}\"", "{category}", "post", P("postId", "title")),
+        ["blog-service|blog.post.scheduled"] = new("writing", "post_scheduled",
+            "Scheduled \"{title}\"", null, "post", P("postId", "title")),
+        ["blog-service|blog.post.reacted"] = new("social", "reacted",
+            "Reacted to \"{postTitle}\"", "{type}", "post", P("postId", "postTitle")),
+        ["blog-service|blog.post.bookmarked"] = new("reading", "saved",
             "Saved \"{postTitle}\"", "Added to Reading list", "post", P("postId", "postTitle")),
-        ["blog-service|post.viewed"] = new("reading", "finished_reading",
-            "Finished reading \"{postTitle}\"", "{readDuration} · {category}", "post", P("postId", "postTitle")),
-        ["blog-service|post.shared"] = new("social", "shared",
-            "Shared \"{postTitle}\"", null, "post", P("postId", "postTitle")),
+        ["blog-service|blog.post.share"] = new("social", "shared",
+            "Shared \"{postTitle}\"", "{platform}", "post", P("postId", "postTitle")),
+        ["blog-service|blog.comment.posted"] = new("social", "comment_posted",
+            "Replied on \"{postTitle}\"", null, "comment", P("commentId", "postTitle")),
+        ["blog-service|blog.user.follow"] = new("social", "following",
+            "Started following a member", null, "user", P("followeeId", "displayName")),
+        // Recipient-side events (userId = the person who received the action).
+        ["blog-service|blog.post.reaction"] = new("social", "reaction_received",
+            "Your post received a {type}", null, "post", P("postId", "postTitle")),
+        ["blog-service|blog.post.shared"] = new("social", "share_received",
+            "Your post was shared", "{platform}", "post", P("postId", "postTitle")),
+        ["blog-service|blog.comment.created"] = new("social", "comment_received",
+            "New comment on \"{postTitle}\"", null, "comment", P("commentId", "postTitle")),
+        ["blog-service|blog.comment.quarantined"] = new("system", "moderation",
+            "A comment on your post was flagged", null, "comment", P("commentId", null)),
+        ["blog-service|blog.user.followed"] = new("social", "new_follower",
+            "Gained a new follower", null, "user", P("followerId", "displayName")),
+        ["blog-service|blog.user.suspended"] = new("system", "moderation",
+            "Account suspended", null, null, null),
+        ["blog-service|blog.user.unsuspended"] = new("system", "moderation",
+            "Account reinstated", null, null, null),
+        ["blog-service|blog.author.deleted"] = new("system", "account_deleted",
+            "Blog profile deleted", null, null, null),
 
         // ---- record-service: community record ----
         ["record-service|record.profile.updated"] = new("writing", "profile_updated",
             "Updated community record", null, "user", P("memberId", "username")),
+        ["record-service|record.member.deleted"] = new("system", "account_deleted",
+            "Community record deleted", null, null, null),
         ["record-service|record.entry.created"] = new("writing", "entry_created",
             "Added \"{title}\" in {section}", null, "entry", P("entryId", "title")),
         ["record-service|record.entry.updated"] = new("writing", "entry_updated",
-            "Updated \"{title}\" in {section}", null, "entry", P("entryId", "title")),
+            "Updated an entry in {section}", null, "entry", P("entryId", null)),
         ["record-service|record.entry.deleted"] = new("writing", "entry_deleted",
-            "Removed \"{title}\" from {section}", null, "entry", P("entryId", "title")),
+            "Removed an entry from {section}", null, "entry", P("entryId", null)),
         ["record-service|record.section.replaced"] = new("writing", "section_replaced",
             "Rewrote {section} section", "{count} entries", "section", null),
         ["record-service|record.media.uploaded"] = new("writing", "media_uploaded",
@@ -102,13 +134,13 @@ public static class EventClassifier
         ["record-service|record.media.deleted"] = new("writing", "media_deleted",
             "Deleted \"{fileName}\"", null, "media", P("assetId", "fileName")),
 
-        // ---- ai-studio: AI generation ----
-        ["ai-studio|ai.assist.completed"] = new("ai", "ai_draft",
-            "AI studio generated {action} draft", null, "draft", P("jobId", "title")),
-        ["ai-studio|ai.job.completed"] = new("ai", "ai_job",
-            "AI job finished: {jobType}", null, null, null),
-        ["ai-studio|ai.job.failed"] = new("ai", "ai_job_failed",
-            "AI job failed: {jobType}", "{error}", null, null),
+        // ---- ai-studio: AI generation (flat payload, userId at root) ----
+        ["ai-studio|ai.generation.completed"] = new("ai", "ai_generation",
+            "AI generated content", "{provider} · {model}", "draft", P("jobId", "model")),
+        ["ai-studio|ai.automation.completed"] = new("ai", "ai_automation",
+            "AI automation finished", null, null, null),
+        ["ai-studio|ai.automation.failed"] = new("ai", "ai_job_failed",
+            "AI automation failed", null, null, null),
     };
 
     /// <summary>
@@ -156,7 +188,8 @@ public static class EventClassifier
         {
             if (payload is not { } p) return (null, null);
             var id = GetString(p, idField) ?? GetString(p, "id");
-            var label = GetString(p, labelField) ?? GetString(p, "title") ?? GetString(p, "name");
+            var label = labelField is null ? null
+                : GetString(p, labelField) ?? GetString(p, "title") ?? GetString(p, "name") ?? GetString(p, "displayName");
             return (id, label);
         };
 

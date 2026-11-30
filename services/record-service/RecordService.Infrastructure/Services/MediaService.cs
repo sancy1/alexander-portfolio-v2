@@ -2,6 +2,7 @@
 // layer:    Infrastructure / Services
 // purpose:  Record media asset persistence + ImageKit orchestration (S29).
 
+using RecordService.Application.Interfaces.Messaging;
 using RecordService.Domain.Entities;
 using RecordService.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
@@ -12,11 +13,13 @@ public sealed class MediaService
 {
     private readonly AppDbContext _db;
     private readonly ImageKitService _imageKit;
+    private readonly IOutboxEmitter _outbox;
 
-    public MediaService(AppDbContext db, ImageKitService imageKit)
+    public MediaService(AppDbContext db, ImageKitService imageKit, IOutboxEmitter outbox)
     {
         _db = db;
         _imageKit = imageKit;
+        _outbox = outbox;
     }
 
     /// <summary>Upload + persist. Returns the asset, or null on validation/provider failure.</summary>
@@ -57,6 +60,9 @@ public sealed class MediaService
             CreatedAt = DateTime.UtcNow,
         };
         _db.MediaAssets.Add(asset);
+        await _outbox.EmitAsync(
+            ownerId, "user", "record.media.uploaded", "record.media.uploaded",
+            new { assetId = asset.Id, fileName = asset.FileName, contentType = asset.ContentType, fileSize = asset.FileSize }, ct: ct);
         await _db.SaveChangesAsync(ct);
         return (asset, null);
     }
@@ -80,6 +86,9 @@ public sealed class MediaService
 
         asset.DeletedAt = DateTime.UtcNow;
         asset.IsActive = false;
+        await _outbox.EmitAsync(
+            ownerId, "user", "record.media.deleted", "record.media.deleted",
+            new { assetId = asset.Id, fileName = asset.FileName }, ct: ct);
         await _db.SaveChangesAsync(ct);
         await _imageKit.DeleteAsync(asset.ImageKitFileId, ct);
         return true;

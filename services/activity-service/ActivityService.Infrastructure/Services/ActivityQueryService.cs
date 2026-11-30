@@ -1,23 +1,32 @@
 // File: ActivityService.Infrastructure/Services/ActivityQueryService.cs
 // Purpose: Read-side queries for the member activity timeline.
 //          Cursor pagination, category/search filters, day-group computation,
-//          stats/trend/breakdown aggregates.
+//          stats/trend/breakdown aggregates with Redis cache-aside (5-min TTL).
 
-using System.Text;
+using System.Text.Json;
 using ActivityService.Application.Interfaces.Services;
 using ActivityService.Domain.Entities;
 using ActivityService.Infrastructure.Events;
 using ActivityService.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Distributed;
 
 namespace ActivityService.Infrastructure.Services;
 
 /// <summary>Read-side queries for the member activity timeline.</summary>
 public sealed class ActivityQueryService : IActivityQueryService
 {
-    private readonly AppDbContext _db;
+    private static readonly TimeSpan CacheTtl = TimeSpan.FromMinutes(5);
+    private const string CachePrefix = "activity:stats:";
 
-    public ActivityQueryService(AppDbContext db) => _db = db;
+    private readonly AppDbContext _db;
+    private readonly IDistributedCache _cache;
+
+    public ActivityQueryService(AppDbContext db, IDistributedCache cache)
+    {
+        _db = db;
+        _cache = cache;
+    }
 
     // ---- Feed -------------------------------------------------------------
 
@@ -76,7 +85,7 @@ public sealed class ActivityQueryService : IActivityQueryService
             TargetType: e.TargetType,
             TargetId: e.TargetId,
             TargetLabel: e.TargetLabel,
-            DeepLink: LinkResolver.Resolve(e.TargetType, e.TargetId, e.TargetLabel, e.SourceService),
+            DeepLink: LinkResolver.Resolve(e.TargetType, e.TargetId, e.TargetLabel, e.SourceService, ParsePayload(e.Payload)),
             CreatedAt: e.CreatedAt,
             DayGroup: DayGroup(e.CreatedAt))).ToList();
 
@@ -90,10 +99,38 @@ public sealed class ActivityQueryService : IActivityQueryService
         return new ActivityFeedResult(dtos, nextCursor, hasMore);
     }
 
+    /// <summary>Feed items grouped into Today/Yesterday/This week/date buckets.</summary>
+    public async Task<IReadOnlyList<ActivityDayGroupDto>> GetDayGroupsAsync(
+        Guid userId, string? type, string? q, string? cursor, int limit, CancellationToken ct = default)
+    {
+        var feed = await GetFeedAsync(userId, type, q, cursor, limit, ct);
+
+        var groups = new List<ActivityDayGroupDto>();
+        ActivityDayGroupDto? current = null;
+        foreach (var item in feed.Items)
+        {
+            if (current is null || current.Label != item.DayGroup)
+            {
+                current = new ActivityDayGroupDto(item.DayGroup, new List<ActivityItemDto>());
+                groups.Add(current);
+            }
+            current.Items.Add(item);
+        }
+        return groups;
+    }
+
     // ---- Stats ------------------------------------------------------------
 
     public async Task<ActivityStatsDto> GetStatsAsync(Guid userId, string period, CancellationToken ct = default)
     {
+        var cacheKey = $"{CachePrefix}stats:{userId}:{period.ToLowerInvariant()}";
+        var cached = await _cache.GetStringAsync(cacheKey, ct);
+        if (cached is not null)
+        {
+            try { return JsonSerializer.Deserialize<ActivityStatsDto>(cached)!; }
+            catch (JsonException) { /* fall through to DB */ }
+        }
+
         var since = PeriodStart(period);
 
         var query = _db.ActivityEvents.AsNoTracking().Where(e => e.UserId == userId);
@@ -105,7 +142,10 @@ public sealed class ActivityQueryService : IActivityQueryService
         var communityReplies = await query.CountAsync(
             e => e.Subtype == "comment_posted" || e.Subtype == "comment_received", ct);
 
-        return new ActivityStatsDto(actions, articlesRead, postsPublished, communityReplies);
+        var result = new ActivityStatsDto(actions, articlesRead, postsPublished, communityReplies);
+        await _cache.SetStringAsync(cacheKey, JsonSerializer.Serialize(result),
+            new DistributedCacheEntryOptions { AbsoluteExpirationRelativeToNow = CacheTtl }, ct);
+        return result;
     }
 
     // ---- Trend ------------------------------------------------------------
@@ -113,6 +153,14 @@ public sealed class ActivityQueryService : IActivityQueryService
     public async Task<IReadOnlyList<ActivityTrendPointDto>> GetTrendAsync(Guid userId, int days, CancellationToken ct = default)
     {
         days = Math.Clamp(days, 1, 90);
+        var cacheKey = $"{CachePrefix}trend:{userId}:{days}";
+        var cached = await _cache.GetStringAsync(cacheKey, ct);
+        if (cached is not null)
+        {
+            try { return JsonSerializer.Deserialize<List<ActivityTrendPointDto>>(cached)!; }
+            catch (JsonException) { /* fall through to DB */ }
+        }
+
         var since = DateTime.UtcNow.Date.AddDays(-(days - 1));
 
         var rows = await _db.ActivityEvents.AsNoTracking()
@@ -130,6 +178,9 @@ public sealed class ActivityQueryService : IActivityQueryService
                 d.ToString("yyyy-MM-dd"),
                 byDate.TryGetValue(d, out var c) ? c : 0));
         }
+
+        await _cache.SetStringAsync(cacheKey, JsonSerializer.Serialize(result),
+            new DistributedCacheEntryOptions { AbsoluteExpirationRelativeToNow = CacheTtl }, ct);
         return result;
     }
 
@@ -137,6 +188,14 @@ public sealed class ActivityQueryService : IActivityQueryService
 
     public async Task<IReadOnlyList<ActivityBreakdownItemDto>> GetBreakdownAsync(Guid userId, string period, CancellationToken ct = default)
     {
+        var cacheKey = $"{CachePrefix}breakdown:{userId}:{period.ToLowerInvariant()}";
+        var cached = await _cache.GetStringAsync(cacheKey, ct);
+        if (cached is not null)
+        {
+            try { return JsonSerializer.Deserialize<List<ActivityBreakdownItemDto>>(cached)!; }
+            catch (JsonException) { /* fall through to DB */ }
+        }
+
         var since = PeriodStart(period);
 
         var query = _db.ActivityEvents.AsNoTracking().Where(e => e.UserId == userId);
@@ -148,16 +207,34 @@ public sealed class ActivityQueryService : IActivityQueryService
             .ToListAsync(ct);
 
         var total = rows.Sum(r => r.Count);
-        if (total == 0) return Array.Empty<ActivityBreakdownItemDto>();
+        var result = total == 0
+            ? new List<ActivityBreakdownItemDto>()
+            : rows
+                .OrderByDescending(r => r.Count)
+                .Select(r => new ActivityBreakdownItemDto(
+                    r.Category, r.Count, Math.Round(100.0 * r.Count / total, 1)))
+                .ToList();
 
-        return rows
-            .OrderByDescending(r => r.Count)
-            .Select(r => new ActivityBreakdownItemDto(
-                r.Category, r.Count, Math.Round(100.0 * r.Count / total, 1)))
-            .ToList();
+        await _cache.SetStringAsync(cacheKey, JsonSerializer.Serialize(result),
+            new DistributedCacheEntryOptions { AbsoluteExpirationRelativeToNow = CacheTtl }, ct);
+        return result;
     }
 
     // ---- Helpers ----------------------------------------------------------
+
+    private static JsonElement? ParsePayload(string? payloadJson)
+    {
+        if (string.IsNullOrWhiteSpace(payloadJson)) return null;
+        try
+        {
+            using var doc = JsonDocument.Parse(payloadJson);
+            return doc.RootElement.Clone();
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
 
     private static DateTime? PeriodStart(string period) => period.ToLowerInvariant() switch
     {
@@ -182,12 +259,12 @@ public sealed class ActivityQueryService : IActivityQueryService
         ("reading", _) => "book-open",
         ("writing", "post_published") => "pen-line",
         ("writing", _) => "file-edit",
-        ("social", "liked") => "heart",
+        ("social", "liked" or "reacted") => "heart",
         ("social", "comment_posted" or "comment_received") => "message-square",
         ("social", _) => "users",
         ("ai", _) => "bot",
         ("system", "signed_in" or "signed_out") => "log-in",
-        ("system", "security_alert") => "shield-alert",
+        ("system", "security_alert" or "moderation") => "shield-alert",
         ("system", _) => "info",
         _ => "activity",
     };

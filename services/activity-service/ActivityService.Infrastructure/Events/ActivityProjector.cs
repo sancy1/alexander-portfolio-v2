@@ -72,6 +72,25 @@ public sealed class ActivityProjector : IActivityProjector
             CreatedAt = occurredAt,
         };
 
+        // Read-aggregation: collapse repeated finished_reading of the same target
+        // within the same UTC day into the first event (design §3 v1.1 buffer).
+        if (activity.Subtype == "finished_reading" && activity.TargetId is not null)
+        {
+            var dayStart = activity.CreatedAt.Date;
+            var dayEnd = dayStart.AddDays(1);
+            var alreadyRead = await _db.ActivityEvents.AsNoTracking().AnyAsync(e =>
+                e.UserId == activity.UserId
+                && e.Subtype == "finished_reading"
+                && e.TargetId == activity.TargetId
+                && e.CreatedAt >= dayStart && e.CreatedAt < dayEnd, ct);
+            if (alreadyRead)
+            {
+                _logger.LogDebug("Collapsed duplicate finished_reading for user {UserId} target {TargetId}",
+                    activity.UserId, activity.TargetId);
+                return false;
+            }
+        }
+
         // Idempotent insert: unique (source_service, source_event_id) — ON CONFLICT DO NOTHING.
         var inserted = await _db.Database.ExecuteSqlInterpolatedAsync($@"
             INSERT INTO activity.activity_events
@@ -103,34 +122,50 @@ public sealed class ActivityProjector : IActivityProjector
             using var doc = JsonDocument.Parse(payloadJson);
             var root = doc.RootElement;
 
-            var eventId = root.TryGetProperty("eventId", out var eid) && eid.ValueKind == JsonValueKind.String
-                ? eid.GetString() : null;
-            var eventType = root.TryGetProperty("eventType", out var et) && et.ValueKind == JsonValueKind.String
-                ? et.GetString() : null;
-            var userIdStr = root.TryGetProperty("userId", out var uid) && uid.ValueKind == JsonValueKind.String
-                ? uid.GetString() : null;
-            var timestamp = root.TryGetProperty("timestamp", out var ts) && ts.ValueKind == JsonValueKind.String
-                && DateTime.TryParse(ts.GetString(), out var parsed)
-                ? parsed.ToUniversalTime() : (DateTime?)null;
+            // .NET services wrap events in an EventEnvelope {eventId,eventType,userId,payload}.
+            // ai-studio stores a flat payload {jobId,userId,provider,model,...} — detect by
+            // the absence of envelope markers and treat the root as the payload itself.
+            var hasEnvelope = root.TryGetProperty("eventType", out _)
+                           || root.TryGetProperty("eventId", out _);
 
+            string? eventId = null, eventType = null;
+            Guid userId = Guid.Empty;
+            DateTime? timestamp = null;
             JsonElement? innerPayload = null;
-            if (root.TryGetProperty("payload", out var p) && p.ValueKind == JsonValueKind.Object)
+
+            if (hasEnvelope)
             {
-                innerPayload = p.Clone();
+                eventId = GetStr(root, "eventId");
+                eventType = GetStr(root, "eventType");
+                userId = Guid.TryParse(GetStr(root, "userId"), out var g) ? g : Guid.Empty;
+                if (root.TryGetProperty("timestamp", out var ts) && ts.ValueKind == JsonValueKind.String
+                    && DateTime.TryParse(ts.GetString(), out var parsed))
+                {
+                    timestamp = parsed.ToUniversalTime();
+                }
+                if (root.TryGetProperty("payload", out var p) && p.ValueKind == JsonValueKind.Object)
+                {
+                    innerPayload = p.Clone();
+                }
+            }
+            else
+            {
+                // Flat payload: userId may be "userId" or "user_id".
+                userId = Guid.TryParse(GetStr(root, "userId") ?? GetStr(root, "user_id"), out var g2) ? g2 : Guid.Empty;
+                innerPayload = root.Clone();
             }
 
-            return new ParsedEnvelope(
-                EventId: eventId,
-                EventType: eventType,
-                UserId: Guid.TryParse(userIdStr, out var g) ? g : Guid.Empty,
-                Timestamp: timestamp,
-                Payload: innerPayload);
+            return new ParsedEnvelope(eventId, eventType, userId, timestamp, innerPayload);
         }
         catch (JsonException)
         {
             return null;
         }
     }
+
+    private static string? GetStr(JsonElement el, string name)
+        => el.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String
+            ? v.GetString() : null;
 
     private sealed record ParsedEnvelope(
         string? EventId,

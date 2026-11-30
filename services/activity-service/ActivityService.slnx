@@ -3,4 +3,5 @@
   <Project Path="ActivityService.Application/ActivityService.Application.csproj" />
   <Project Path="ActivityService.Domain/ActivityService.Domain.csproj" />
   <Project Path="ActivityService.Infrastructure/ActivityService.Infrastructure.csproj" />
+  <Project Path="ActivityService.Tests/ActivityService.Tests.csproj" />
 </Solution>

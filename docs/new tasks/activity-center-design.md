@@ -1,6 +1,6 @@
 # Activity Center — Architecture Design & Implementation Plan
 
-> Status: **DESIGN — awaiting approval to implement**
+> Status: **IMPLEMENTED — Phases 0–2 done, gap-closure pass done (2026-11-30)**
 > Prototype reference: `docs/new tasks/activity.md` (Lovable mock — UI/UX source of truth)
 > Last updated: 2026-11-30
 
@@ -78,22 +78,30 @@ activity_events(
 |---|---|---|---|---|
 | `auth.social.user.registered` | system | account_created | "Joined the platform" | — |
 | `auth.social.user.loggedin` | system | signed_in | "Signed in" | — |
-| `auth.social.user.profile_updated` | system | profile_updated | "Updated profile" | user |
-| `auth.admin.loggedin/out` | system | signed_in/out | "Signed in/out" | — |
+| `auth.social.user.public_profile_updated` | system | profile_updated | "Updated public profile" | user |
+| `auth.admin.*` / `auth.security.*` | system | per-type | lifecycle/security titles | — |
 | `blog.post.published` | writing | post_published | `Published "{title}"` | post |
-| `blog.post.draft_saved` | writing | draft_saved | `Saved draft "{title}"` | post |
-| `blog.comment.created` | social | comment_posted | `Replied on "{postTitle}"` | comment |
-| `blog.reaction.created` (like) | social | liked | `Liked "{postTitle}"` | post |
+| `blog.post.created/updated/deleted/scheduled` | writing | post_* | draft lifecycle titles | post |
+| `blog.post.reacted` (actor) | social | reacted | `Reacted to "{postTitle}"` | post |
+| `blog.post.reaction` (author) | social | reaction_received | `Your post received a {type}` | post |
 | `blog.post.bookmarked` | reading | saved | `Saved "{postTitle}"` | post |
-| `blog.post.viewed` (finished) | reading | finished_reading | `Finished reading "{title}"` | post |
+| `blog.post.share` (actor) | social | shared | `Shared "{postTitle}"` | post |
+| `blog.post.shared` (author) | social | share_received | `Your post was shared` | post |
+| `blog.comment.posted` (actor) | social | comment_posted | `Replied on "{postTitle}"` | comment |
+| `blog.comment.created` (author) | social | comment_received | `New comment on "{postTitle}"` | comment |
+| `blog.user.follow` / `blog.user.followed` | social | following / new_follower | follow events | user |
 | `record.profile.updated` | writing | profile_updated | `Updated community record` | user |
 | `record.entry.created/updated/deleted` | writing | entry_* | `Added/updated/removed "{title}" in {section}` | entry |
 | `record.section.replaced` | writing | section_replaced | `Rewrote {section} section` | — |
-| `record.media.uploaded` | writing | media_uploaded | `Uploaded "{fileName}"` | media |
-| `ai.assist.completed` (portfolio_*) | ai | ai_draft | `AI studio generated {section} draft` | draft |
-| `ai.job.completed` | ai | ai_job | `AI job finished: {jobType}` | — |
+| `record.media.uploaded/deleted` | writing | media_* | `Uploaded/Deleted "{fileName}"` | media |
+| `ai.generation.completed` | ai | ai_generation | `AI generated content` | draft |
+| `ai.automation.completed/failed` | ai | ai_automation / ai_job_failed | automation titles | — |
+
+**Actor vs recipient:** blog emits BOTH perspectives — actor events (`*.reacted`, `*.share`, `*.bookmarked`, `*.posted`, `*.follow`) carry `userId`=actor; recipient events (`*.reaction`, `*.shared`, `*.created`, `*.followed`) carry `userId`=recipient. Classifier maps each to the correct subtype.
 
 **Rule:** unmapped event types are **stored anyway** with `category='system'`, `subtype='unmapped'` — never dropped. A mapping registry (DB table or code map) lets us re-classify later without re-ingesting.
+
+**Read-aggregation (implemented):** `finished_reading` events collapse per user+target+UTC-day in the projector — first event wins, duplicates skipped.
 
 ### Read-telemetry caveat
 
@@ -148,12 +156,10 @@ CREATE TABLE activity.inbox_messages (
     UNIQUE (source_service, event_id)
 );
 
--- Consumer cursor per source service
-CREATE TABLE activity.consumer_cursors (
-    source_service varchar(50) PRIMARY KEY,
-    last_event_id uuid,
-    last_poll_at timestamptz
-);
+-- Consumer cursor per source service — NOT IMPLEMENTED (as-built):
+-- per-consumer ack lives on the producer side (outbox_message_consumers /
+-- ai_outbox_consumers), which is strictly better than a local cursor.
+-- CREATE TABLE activity.consumer_cursors (...);  -- dropped from design
 ```
 
 **Retention:** monthly range partitions on `created_at`; hot retention 180 days, cold archive optional. Partitioning added in Phase 4 (not needed for v1 volume).
@@ -174,8 +180,9 @@ ai-studio outbox ─────┘                                          ▼
                                               · mark inbox processed
 ```
 
-- **Pollers:** one `BackgroundService` per source service (4 total), each polls `{SOURCE}_OUTBOX_URL` with `X-Api-Key: INTER_SERVICE_API_KEY_ACTIVITY`, interval ~10s, batch 100. Identical pattern to `AuthInboxPollerJob` in record-service — generalized.
-- **Projector:** single worker drains `inbox_messages WHERE processed_at IS NULL`, classifies, inserts. Retry with exponential backoff → dead-letter after 5 attempts (`attempts`/`last_error` columns).
+- **Pollers:** one `BackgroundService` per source service (4 total), each polls `{SOURCE}_OUTBOX_URL` with `X-Api-Key: <per-source key>`, tick 5s, batch 50. Identical pattern to `AuthInboxPollerJob` in record-service — generalized. Per-source outbox path: auth `/api/outbox`, others `/api/v1/outbox`.
+- **Projector:** runs inline in each poller tick (insert → project → ack), plus a backlog drain of unprocessed inbox rows each tick. Retry with exponential backoff → dead-letter after 5 attempts (`RetryCount`/`Error` columns).
+- **Payload formats:** .NET services emit `EventEnvelope` JSON strings; ai-studio emits flat JSON (`{jobId,userId,provider,model,...}`) — projector detects both shapes.
 - **Idempotency:** DB unique constraint on `(source_service, source_event_id)` — safe under poller restarts and replays.
 - **Ordering:** not strictly required (timeline sorts by `created_at`); cursor is per-source `last_event_id`.
 
@@ -191,7 +198,7 @@ Base: `/api/v1/activity` — JWT bearer, owner-only (`userId` from token, never 
 | `GET /api/v1/activity/stats?period=week\|month\|all` | 4 stat cards: actions, articles_read, posts_published, community_replies | `GET /account/activity/stats` |
 | `GET /api/v1/activity/trend?days=7` | `[{date, count}]` for bar chart | `GET /account/activity/trend` |
 | `GET /api/v1/activity/breakdown?period=` | `[{category, count, pct}]` for top-types widget | `GET /account/activity/breakdown` |
-| `GET /api/v1/activity/day-groups?cursor=` | Alternative: server-computed Today/Yesterday/This week buckets | grouping logic |
+| `GET /api/v1/activity/day-groups?cursor=` | Server-computed Today/Yesterday/This week buckets | grouping logic | ✅ implemented |
 
 **Response shape (feed item):**
 ```json
@@ -257,18 +264,22 @@ Base: `/api/v1/activity` — JWT bearer, owner-only (`userId` from token, never 
 - [x] `InboxProcessor` (stage/drain/mark, dedup on source_service+event_id)
 - [x] `ActivityProjector`: envelope parse + `EventClassifier` (table-driven, ~30 rules) + `LinkResolver`
 - [x] Generic `SourceOutboxPollerJob` — one instance per source (auth/blog/record/ai-studio), per-consumer ack
-- [ ] Unit tests: classifier mapping table, dedup, retry/dead-letter — TODO
+- [x] Unit tests: classifier mapping table + link resolver (`ActivityService.Tests`, 15 tests)
 
 ### Phase 2 — Read API ✅ DONE (2026-11-30)
 - [x] `ActivityQueryService`: feed (cursor pagination, type/q filters, server day-groups) + stats + trend + breakdown
-- [x] `GET /api/v1/activity` + `/stats` + `/trend` + `/breakdown` — JWT owner-only
-- [x] `RateLimitingMiddleware` — per-user buckets (120/min feed)
-- [ ] Redis caching for stats/trend/breakdown — deferred (queries are indexed; add if needed)
+- [x] `GET /api/v1/activity` + `/stats` + `/trend` + `/breakdown` + `/day-groups` — JWT owner-only
+- [x] `RateLimitingMiddleware` — per-user buckets (120/min feed, 60/min stats/trend/breakdown/day-groups)
+- [x] Redis cache-aside for stats/trend/breakdown (5-min TTL, in-memory fallback)
+- [x] Unit tests: `ActivityService.Tests` — classifier (8) + link resolver (7), 15/15 passing
 - [ ] Integration tests — TODO
 
-### Phase 3 — Event coverage expansion
-- [ ] Audit each service's outbox emitters; add missing high-value events (e.g., `blog.post.viewed`, `ai.job.*`, `record.media.*`)
-- [ ] Read-aggregation buffer (collapse repeated views)
+### Phase 3 — Event coverage expansion (partially done 2026-11-30)
+- [x] Producer audit: blog emits post.created/updated/deleted/published/scheduled, reaction(+reacted), shared(+share), bookmarked, comment.created(+posted), user.followed(+follow), user.suspended/unsuspended, author.deleted; record emits profile/entry/section/member.deleted/media.uploaded/deleted; ai-studio emits ai.generation.completed + ai.automation.*; auth emits social.user.*/admin.*/security.*
+- [x] New actor-side emits added: `blog.post.reacted`, `blog.post.share`, `blog.post.bookmarked`, `blog.comment.posted`, `blog.user.follow`, `record.media.uploaded/deleted`
+- [x] Payload enrichment: postTitle/postSlug added to reaction/shared/comment events for deep links
+- [x] Read-aggregation: finished_reading collapse per user+target+day
+- [ ] `blog.post.viewed` emitter — no view-tracking endpoint exists yet; add when analytics view events are wired to outbox
 - [ ] `activity.*` outbox emission? (only if other services need to react — defer)
 
 ### Phase 4 — Hardening & rollout

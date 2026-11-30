@@ -68,11 +68,20 @@ public sealed class EngagementService
 
         await _db.SaveChangesAsync(ct);
         var mine = oldType == type ? null : type;
-        if (mine is not null && post.AuthorId != userId)
+        if (mine is not null)
         {
+            var postMeta = new { postId, postTitle = post.Title, postSlug = post.Slug, type = mine };
+            // Recipient-side: author's timeline shows the incoming reaction.
+            if (post.AuthorId != userId)
+            {
+                await _outbox.EmitAsync(
+                    post.AuthorId, "user", "blog.post.reaction", "blog.post.reaction",
+                    new { postId, postTitle = post.Title, postSlug = post.Slug, reactorId = userId, type = mine }, ct: ct);
+            }
+            // Actor-side: reactor's own timeline shows their action.
             await _outbox.EmitAsync(
-                post.AuthorId, "user", "blog.post.reaction", "blog.post.reaction",
-                new { postId, reactorId = userId, type = mine }, ct: ct);
+                userId, "user", "blog.post.reacted", "blog.post.reacted",
+                postMeta, ct: ct);
         }
         var counts = await _db.Posts.AsNoTracking()
             .Where(p => p.Id == postId)
@@ -172,7 +181,14 @@ public sealed class EngagementService
         {
             await _outbox.EmitAsync(
                 post.AuthorId, "user", "blog.post.shared", "blog.post.shared",
-                new { postId, sharerId = userId, platform }, ct: ct);
+                new { postId, postTitle = post.Title, postSlug = post.Slug, sharerId = userId, platform }, ct: ct);
+        }
+        // Actor-side: sharer's own timeline.
+        if (userId is not null)
+        {
+            await _outbox.EmitAsync(
+                userId.Value, "user", "blog.post.share", "blog.post.share",
+                new { postId, postTitle = post.Title, postSlug = post.Slug, platform }, ct: ct);
         }
         return true;
     }
@@ -194,6 +210,9 @@ public sealed class EngagementService
             await _db.Database.ExecuteSqlAsync(
                 $"UPDATE blog.posts SET bookmark_count = bookmark_count + 1 WHERE id = {postId}", ct);
             nowBookmarked = true;
+            await _outbox.EmitAsync(
+                userId, "user", "blog.post.bookmarked", "blog.post.bookmarked",
+                new { postId, postTitle = post.Title, postSlug = post.Slug }, ct: ct);
         }
         else
         {
@@ -240,6 +259,10 @@ public sealed class EngagementService
             await _outbox.EmitAsync(
                 followeeId, "user", "blog.user.followed", "blog.user.followed",
                 new { followerId, followeeId }, ct: ct);
+            // Actor-side: follower's own timeline.
+            await _outbox.EmitAsync(
+                followerId, "user", "blog.user.follow", "blog.user.follow",
+                new { followeeId }, ct: ct);
             return true;
         }
         _db.Follows.Remove(existing);

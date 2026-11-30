@@ -158,6 +158,7 @@ public class AppDbContext : DbContext
     public DbSet<UserSession> UserSessions { get; set; }
     public DbSet<UserUiPrefs> UserUiPrefs { get; set; }
     public DbSet<UserSecuritySettings> UserSecuritySettings { get; set; }
+    public DbSet<UserIntegration> UserIntegrations { get; set; }
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -335,6 +336,23 @@ public class AppDbContext : DbContext
             entity.ToTable("UserSecuritySettings");
             entity.HasKey(e => e.UserId);
             entity.Property(e => e.TotpSecretEncrypted).HasMaxLength(500);
+        });
+
+        // UserIntegration Configuration (Settings > Integrations)
+        modelBuilder.Entity<UserIntegration>(entity =>
+        {
+            entity.ToTable("UserIntegrations");
+            entity.HasKey(e => e.Id);
+            entity.Property(e => e.Provider).HasMaxLength(50);
+            entity.Property(e => e.ProviderUserId).HasMaxLength(200);
+            entity.Property(e => e.Username).HasMaxLength(200);
+            entity.Property(e => e.AvatarUrl).HasMaxLength(500);
+            entity.Property(e => e.AccessTokenEncrypted).HasMaxLength(2000);
+            entity.Property(e => e.Scopes).HasMaxLength(500);
+            entity.Property(e => e.Status).HasMaxLength(20);
+            entity.HasIndex(e => new { e.UserId, e.Provider })
+                .IsUnique()
+                .HasDatabaseName("UQ_UserIntegrations_User_Provider");
         });
     }
 }

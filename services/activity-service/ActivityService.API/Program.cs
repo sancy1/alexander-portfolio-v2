@@ -150,10 +150,14 @@ var jwksEnabled = !string.IsNullOrWhiteSpace(jwksUrl);
 var lastJwksRefresh = DateTime.MinValue;
 if (jwksEnabled)
 {
-    // F-04: JWKS must be HTTPS and must not follow redirects (prevents downgrade/MITM).
-    if (!jwksUrl!.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+    // F-04: JWKS must be HTTPS (loopback http allowed for local dev) and must
+    // not follow redirects (prevents downgrade/MITM).
+    var jwksIsLoopback = jwksUrl!.StartsWith("http://localhost", StringComparison.OrdinalIgnoreCase)
+                      || jwksUrl.StartsWith("http://127.0.0.1", StringComparison.OrdinalIgnoreCase)
+                      || jwksUrl.StartsWith("http://[::1]", StringComparison.OrdinalIgnoreCase);
+    if (!jwksIsLoopback && !jwksUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
     {
-        throw new InvalidOperationException("JWKS_URL must use HTTPS.");
+        throw new InvalidOperationException("JWKS_URL must use HTTPS (http allowed only for localhost).");
     }
     try
     {

@@ -190,14 +190,18 @@ dotnet run
 | Health | `curl http://localhost:5293/api/v1/health` |
 | Ping | `curl http://localhost:5293/api/v1/health/ping` |
 | Swagger UI | http://localhost:5293/swagger (basic auth, when `ENABLE_SWAGGER=true`) |
-| ApiPilot OpenAPI | `curl http://localhost:5293/openapi/v1.json` |
+| ApiPilot OpenAPI | `curl http://localhost:5293/openapi/v1.json` (only when `ENABLE_SWAGGER=true`) |
 | Activity feed (JWT) | `curl -H "Authorization: Bearer <jwt>" "http://localhost:5293/api/v1/activity?limit=20"` |
+| Day groups | `curl -H "Authorization: Bearer <jwt>" "http://localhost:5293/api/v1/activity/day-groups?limit=60"` |
 | Stats / trend / breakdown | `curl -H "Authorization: Bearer <jwt>" http://localhost:5293/api/v1/activity/stats?period=week` |
 
 Notes:
-- `.env` lives in `ActivityService.API/` — schema `activity` via SearchPath.
+- `.env` lives in `ActivityService.API/` — schema `activity` via SearchPath. All keys from `.env.example` are required; `.env` is gitignored and excluded from the Docker build context (`.dockerignore`).
 - Polls outbox of auth (`/api/outbox`), blog/record/ai-studio (`/api/v1/outbox`) every 5s as consumer `activity-service`.
 - Requires `INTER_SERVICE_API_KEY_ACTIVITY` on each producer .env + matching `*_SERVICE_API_KEY` here.
+- JWKS: `JWKS_URL` must be HTTPS (http allowed only for `localhost`/`127.0.0.1`/`[::1]`). Keys auto-refresh on unknown `kid` (30s cooldown) — no restart needed on rotation.
+- Retention job runs daily: deletes processed inbox rows >7d, nulls `activity_events.payload` >90d, deletes events >180d.
+- Rate limits: 120/min feed, 60/min stats/trend/breakdown/day-groups (per-user); 60/min health (per-IP).
 - EF migrations: `dotnet ef database update --project ActivityService.Infrastructure --startup-project ActivityService.API`
   (run from `services\activity-service\ActivityService.API`; `dotnet-ef` is a repo-local tool).
 - `APIPILOT_FORCE_CSRF=true` enables CSRF checks in Development.

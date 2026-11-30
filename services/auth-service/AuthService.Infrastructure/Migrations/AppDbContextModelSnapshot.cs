@@ -293,6 +293,10 @@ namespace AuthService.Infrastructure.Migrations
                     b.Property<string>("Bio")
                         .HasColumnType("text");
 
+                    b.Property<string>("ContactEmail")
+                        .HasMaxLength(255)
+                        .HasColumnType("character varying(255)");
+
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
 
@@ -320,6 +324,11 @@ namespace AuthService.Infrastructure.Migrations
 
                     b.Property<bool>("IsAdminBlocked")
                         .HasColumnType("boolean");
+
+                    b.Property<bool>("IsAvailable")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false);
 
                     b.Property<bool>("IsDeleted")
                         .HasColumnType("boolean");
@@ -362,6 +371,10 @@ namespace AuthService.Infrastructure.Migrations
                     b.Property<DateTime?>("UpdatedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<string>("Username")
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)");
+
                     b.Property<string>("Website")
                         .HasColumnType("text");
 
@@ -371,6 +384,9 @@ namespace AuthService.Infrastructure.Migrations
                         .IsUnique();
 
                     b.HasIndex("ProviderId")
+                        .IsUnique();
+
+                    b.HasIndex("Username")
                         .IsUnique();
 
                     b.ToTable("SocialUsers");

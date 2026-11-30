@@ -15,6 +15,11 @@ public sealed class UpdatePublicProfileRequest
     public string? Location { get; set; }
     public string? Website { get; set; }
     public SocialLinksDto? SocialLinks { get; set; }
+
+    // Community Record (public portfolio profile)
+    public string? Username { get; set; }
+    public string? ContactEmail { get; set; }
+    public bool? IsAvailable { get; set; }
 }
 
 public sealed class SocialLinksDto

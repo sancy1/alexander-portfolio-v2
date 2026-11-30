@@ -13,7 +13,10 @@ public sealed record UpdateSocialPublicProfileCommand(
     string? Phone,
     string? Location,
     string? Website,
-    SocialLinksDto? SocialLinks
+    SocialLinksDto? SocialLinks,
+    string? Username,
+    string? ContactEmail,
+    bool? IsAvailable
 ) : IRequest<SocialProfileCommandResponse>;
 
 public sealed record SocialProfileCommandResponse(

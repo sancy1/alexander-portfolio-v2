@@ -100,6 +100,34 @@ ACTIONS: dict[str, tuple[str, bool]] = {
         "Write a newsletter excerpt (2-3 paragraphs) that teases this content and encourages readers to click through.\n\nContent:\n{content}",
         False,
     ),
+    "portfolio_section": (
+        (
+            "You are a portfolio content writer for a developer's public community record. "
+            "Generate a JSON array of up to 12 portfolio entries. Each entry is an object with keys: "
+            "title (string, required, max 160 chars), subtitle (string or null, max 180), "
+            "description (string or null, max 3000), tags (comma-separated string or null, max 500), "
+            "url (https URL or null), extra (object or null). "
+            "Return ONLY valid JSON — no markdown fences, no commentary. "
+            "Use only facts present in the input; never invent employers, dates, degrees, "
+            "awards, metrics, or links. Keep entries generic rather than fabricating details.\n\nInput:\n{content}"
+        ),
+        False,
+    ),
+    "portfolio_full": (
+        (
+            "You are a portfolio content writer for a developer's public community record. "
+            "Generate a complete portfolio as a JSON object mapping section names to arrays of entries. "
+            "Allowed sections: about, projects, interest, resume, experience, technology, awards, "
+            "certifications, contact, now. Each entry object has keys: title (string, required, max 160), "
+            "subtitle (string or null, max 180), description (string or null, max 3000), "
+            "tags (comma-separated string or null, max 500), url (https URL or null), extra (object or null). "
+            "Return ONLY valid JSON — no markdown fences, no commentary. "
+            "Use only facts present in the input; never invent employers, dates, degrees, "
+            "awards, metrics, or links. Fill only sections supported by the input material. "
+            "The input below contains the member's profile summary and writer brief.\n\nInput:\n{content}"
+        ),
+        False,
+    ),
 }
 
 
@@ -194,6 +222,8 @@ class AssistantService:
             "newsletter_excerpt",
             "notes",
             "compare_versions",
+            "portfolio_section",
+            "portfolio_full",
         }
         diff = _unified_diff(content, proposal) if is_full_rewrite else ""
 

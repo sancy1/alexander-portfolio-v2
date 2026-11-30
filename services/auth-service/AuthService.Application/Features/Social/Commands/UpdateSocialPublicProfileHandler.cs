@@ -55,7 +55,10 @@ public sealed class UpdateSocialPublicProfileHandler : IRequestHandler<UpdateSoc
             request.Phone,
             request.Location,
             request.Website,
-            socialLinksJson
+            socialLinksJson,
+            request.Username,
+            request.ContactEmail,
+            request.IsAvailable
         );
 
         _socialUserRepository.Update(user);
@@ -67,6 +70,9 @@ public sealed class UpdateSocialPublicProfileHandler : IRequestHandler<UpdateSoc
             userId = user.Id,
             email = user.Email,
             displayName = user.DisplayName,
+            username = user.Username,
+            contactEmail = user.ContactEmail,
+            isAvailable = user.IsAvailable,
             timestamp = DateTime.UtcNow
         };
 
@@ -89,7 +95,10 @@ public sealed class UpdateSocialPublicProfileHandler : IRequestHandler<UpdateSoc
             user.Website,
             SocialLinks = string.IsNullOrEmpty(user.SocialLinks) 
                 ? null 
-                : JsonSerializer.Deserialize<object>(user.SocialLinks)
+                : JsonSerializer.Deserialize<object>(user.SocialLinks),
+            user.Username,
+            user.ContactEmail,
+            user.IsAvailable
         });
     }
 }

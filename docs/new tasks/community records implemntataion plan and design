@@ -1,0 +1,214 @@
+Community Record: Design and Implementation Plan for Proposed Features
+Based on the Community Record feature spec (/u/{username}). Stack assumptions inferred from the spec: TanStack Router/Start server functions (*.functions.ts, *.server.ts), Supabase (Postgres + Auth + RLS), zod validation. I haven't seen the code, so file names and column types below are proposals to confirm against the repo.
+1. Scope and summary
+The spec's Gaps & Recommendations table lists eight proposed changes. This plan breaks each into design, data model, API, UI, edge cases, tests and effort.
+#	Feature	Priority	Effort	Depends on
+F1	Real author linkage for profile posts + per-profile posts endpoint	High	S–M (2–3 days)	none
+F2	Settings ↔ profile field sync (contact_email, website, etc.)	High	S (1–2 days)	none
+F3	Social links (GitHub / X / LinkedIn) stored and shown publicly	High	S–M (2–3 days)	F2
+F4	now section: decide, then wire into Studio and editing	Medium	S (1–2 days)	E0
+F5	Follower / following counts on profile	Medium	M (4–6 days)	F1 helpful
+F6	Resume print stylesheet, then optional PDF endpoint	Medium	S (1 day) + M (3–5 days)	none
+F7	Project detail pages (/u/$username/projects/$slug)	Medium	M–L (5–8 days)	E0
+F8	Credential verification for certifications and awards	Low–Med	L (8–12 days)	E0
+Effort is in engineer-days for one developer including tests, excluding design review. Treat as ±30%.
+Recommended order: E0 → F2 → F1 → F3 → F4 → F6a → F5 → F7 → F6b → F8.
+2. Enabling work (E0): do this first
+Several features need things the current model lacks. Fixing them once avoids rework.
+E0.1 Stable entry identity
+PortfolioEntry has no id, so you can't link to a project (F7), attach verification state to a certification (F8), or reorder reliably. Proposed additions, all optional so existing data stays valid:
+type PortfolioEntry = {
+  id?: string;        // short stable id (nanoid, 10 chars), generated on save if missing
+  slug?: string;      // projects only; unique within the profile, [a-z0-9-], max 80
+  title; subtitle; description; tags; url;   // unchanged
+};
+•	Migration: one-off SQL/script that walks every profiles.content and fills missing ids. Idempotent.
+•	Save path: savePublicProfile generates ids for entries without one. When the Studio publish replaces a section, it should reuse ids where the title matches an existing entry so links and verification records survive regeneration; otherwise they are orphaned (see Risk R2).
+E0.2 Content schema versioning
+Add content_version int default 1 to profiles. Bump when the entry shape changes so readers can handle old rows. Cheap insurance.
+E0.3 Partial updates instead of wholesale replacement
+The spec says publish "replaces all content sections". If that overwrites the whole content object, the now key (not in the Studio schema) may be wiped. Change the write to a per-key JSONB merge (content = content || $new), so sections the Studio didn't generate are preserved. This is a bug-prevention fix, independent of F4.
+E0.4 Shared validators
+Move entry validation (title ≤160, subtitle ≤180, description ≤3000, tags ≤500, URL empty or https://, ≤30 entries per section) into one zod module imported by savePublicProfile, the Studio publish step and any new manual editor. New validators for social handles and slugs live there too.
+3. F1: Real author linkage for profile posts
+Problem
+Home "Latest posts" and the Blog tab filter the global posts array by post.author.name === profile.display_name. Renaming breaks the link; two people with the same name collide.
+Design
+•	Posts get author_id uuid references profiles(id). Posts remain the source of truth; the profile reads them.
+•	Public read endpoint: getProfilePosts({ username, cursor?, limit? }), no auth, returns published posts only, newest first.
+Data model
+alter table posts add column author_id uuid references profiles(id);
+create index posts_author_published_idx on posts (author_id, published_at desc) where status = 'published';
+-- backfill: match on existing author name only where exactly one profile matches; log and review the rest manually
+API
+Item	Detail
+Server fn	getProfilePosts({ username, limit = 9, cursor }) in public-profile.functions.ts
+Response	{ posts: PostSummary[], nextCursor: string | null, total: number }
+Cursor	(published_at, id) keyset, not offset
+Caching	Short (60s) edge/CDN cache; invalidate on publish/unpublish
+RLS	Public select allowed on posts where status='published'; unpublished never exposed
+UI changes
+•	Home "Latest posts" calls the endpoint with limit=3.
+•	PublicProfileBlog replaces "+3 at a time" client slicing with server pagination ("Show older posts" fetches the next page; counter uses total).
+•	Keep PostCard unchanged.
+Edge cases and tests
+•	Username changed: posts follow author_id, so they stay.
+•	Demo profile (alexbuilds) keeps returning mock posts (branch in the function).
+•	Backfill ambiguity: duplicates are left null and listed for manual fix.
+•	Tests: unit (cursor logic), integration (RLS blocks drafts), e2e (profile with 0, 1, 10 posts).
+4. F2: Settings ↔ profile field sync
+Problem
+Settings and the public profile share fields (display_name, headline (role), bio, location, website, contact_email) but it isn't guaranteed that Settings saves write to the same columns.
+Design
+•	Single source of truth: the profiles row. Settings Profile tab and Studio publish both write through one server function, updateProfileFields, using the E0.4 validators.
+•	Studio publish continues to write content and the profile text fields, but via the same function so rules can't drift.
+•	Email: contact_email is a public contact address, distinct from the auth email. Settings should label it as public and default to empty rather than copying the login email, to avoid leaking it.
+Implementation steps
+1.	Audit the Settings save handler and list every field it persists and where.
+2.	Create updateProfileFields (auth required, id = auth.uid() enforced by RLS, not just in code).
+3.	Point Settings and Studio at it; delete duplicate write paths.
+4.	After save, invalidate the profile route loader (router.invalidate()), as Studio does today.
+Tests
+Contract test: change each shared field in Settings, assert the public page shows it; same via Studio.
+5. F3: Social links
+Design
+Store as structured data, not free text:
+type Socials = { github?: string; x?: string; linkedin?: string; website?: string /* existing column */ };
+•	Store handles for GitHub/X and a path slug for LinkedIn, and build the URL on render. This prevents arbitrary URLs and javascript: payloads, and lets you validate format.
+•	Column: profiles.socials jsonb not null default '{}'.
+Validation (E0.4)
+Field	Rule
+github	^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$ (no leading/trailing hyphen)
+x	^[A-Za-z0-9_]{1,15}$
+linkedin	^[A-Za-z0-9-]{3,100}$ (the part after /in/)
+Accept pasted full URLs in the form and normalise them to handles on the client; server re-validates.
+UI
+•	Settings Profile tab: already collects the three values, so wire them to updateProfileFields instead of form-only state.
+•	Public: icon row in the home header meta area and a "Find me elsewhere" block on the Contact page. Links use rel="noopener noreferrer me" and target="_blank".
+•	Extend MemberProfile with socials; extend getPublicProfile select list.
+Tests
+Validator unit tests with hostile inputs (javascript:, spaces, overlong); render test that only recognised keys display.
+6. F4: The now section
+Decision
+The spec shows now exists only in demo data and is not in the Studio schema. Recommend keeping and completing it, since it's cheap and gives the home page a freshness signal.
+Design
+•	Add now: PortfolioEntry[] (max 1) to the AI output schema with a strict prompt rule: use only what the user supplied in a new optional Studio field, "What are you working on right now?" If empty, emit an empty array (consistent with the never-invent rule).
+•	Because AI regeneration shouldn't overwrite a hand-written now, E0.3 merge preserves it unless the Studio field is filled.
+•	Add a quick editor on the owner's home page ("Update now", visible only to the owner), writing just content.now via a small server function. It makes the section useful without re-running the whole Studio.
+•	Optional later: show "Updated {relative time}" using now[0].updated_at; this needs one extra optional field.
+Alternative if you drop it
+Remove the card from PublicProfileHome and the demo data; no migration needed. This is the lowest-effort path, so make the decision explicitly.
+7. F5: Followers and following
+Design
+The Blog dashboard already has counts, so confirm where they live. If a follow table exists, reuse it; the below assumes a new one.
+create table follows (
+  follower_id uuid not null references profiles(id) on delete cascade,
+  followee_id uuid not null references profiles(id) on delete cascade,
+  created_at timestamptz not null default now(),
+  primary key (follower_id, followee_id),
+  check (follower_id <> followee_id)
+);
+create index on follows (followee_id, created_at desc);
+Counts: maintain denormalised follower_count / following_count on profiles via trigger (or compute with count(*) initially and denormalise only if slow).
+API
+Function	Auth	Notes
+getFollowCounts(username)	public	Folded into getPublicProfile response to avoid an extra round-trip
+toggleFollow(username)	required	Idempotent: insert on conflict do nothing / delete; returns new state and counts
+listFollowers(username, cursor)	public	Phase 2, optional
+UI
+•	Profile header: "128 followers · 54 following" under the meta row; Follow button for logged-in non-owners; none for the owner; logged-out visitors get a sign-in prompt.
+•	Optimistic update with rollback on error.
+Privacy, abuse, performance
+•	Decide whether the following list is public; counts alone are the safe default.
+•	Rate-limit toggleFollow (e.g. 30/min per user) to stop follow-spam.
+•	RLS: insert/delete only where follower_id = auth.uid().
+•	Notification on new follower is out of scope here.
+8. F6: Resume print and PDF
+F6a: Print stylesheet (do now)
+•	Add @media print rules scoped to the resume page: hide top nav, sidebar, share/print buttons; set white background and black text regardless of theme; page margins via @page { margin: 16mm }; avoid page breaks inside entries (break-inside: avoid); show link URLs after link text for paper readers.
+•	Test in Chrome, Safari and Firefox print preview, plus dark mode on (common failure).
+F6b: PDF endpoint (optional, after demand is proven)
+Only build this if people need a downloadable file or recruiters ask for it.
+Option	Pros	Cons
+Headless-browser render of /u/$username/resume?print=1	Same look as the page, least new code	Needs a browser runtime (often not available on edge/serverless); cold starts
+Dedicated PDF library (server-side template)	Fast, deterministic, no browser	A second layout to maintain
+Recommendation: dedicated template if you're on serverless; headless render if you already run a Node worker.
+Details: GET /u/$username/resume.pdf, cache by profile.updated_at, rate-limit, render only public data, set Content-Disposition with a sanitised filename. If using a headless browser, render only your own origin URL (never user-supplied URLs) to avoid SSRF.
+9. F7: Project detail pages
+Design
+Route: /u/$username/projects/$slug. Slug is stored on the entry (E0.1).
+Content needed on a detail page beyond the current five fields:
+type ProjectDetails = {
+  body?: string;        // markdown, max 10000, sanitised
+  repoUrl?: string;     // https only
+  liveUrl?: string;     // https only (existing `url` can serve as live URL)
+  role?: string;        // max 120
+  period?: string;      // max 60
+  images?: { src: string; alt: string }[]; // phase 2, needs storage
+};
+Keep these inside the entry (JSONB) for v1 to avoid a new table; move to a projects table later if you need querying or analytics.
+Implementation steps
+1.	E0.1 ids/slugs. Slug auto-generated from title, deduped with -2, -3; stable once created (renaming a title doesn't change the slug, to preserve links).
+2.	New route file u.$username.projects.$slug.tsx; loader reuses the layout's profile and finds the entry; notFound() if missing.
+3.	ProjectCard: link title and a "Details" button to the internal page when a slug exists; keep "View project" as the external link.
+4.	Detail page: header, meta chips, markdown body, links, previous/next project, back link.
+5.	SEO: profileMeta extended with project title/description, og:type=article.
+6.	Editing: Studio doesn't generate long bodies, so add a manual project editor (owner-only) for body, repo URL and role. Without this the pages will mostly be empty.
+Security
+Render markdown with a sanitising renderer (no raw HTML, strip scripts, force rel="noopener noreferrer nofollow ugc" on links). Images only from your storage domain.
+Tests
+Route 404 for unknown slug; slug uniqueness; XSS payload test in body; sitemap includes project URLs.
+10. F8: Credential verification
+Principle
+Be honest about what is verified. Today "View credential" is just a link. Introduce tiers, never a blanket "Verified" badge.
+State	Meaning	How reached
+unverified	User-entered	default
+link_ok	URL is reachable HTTPS and the page title/host plausibly matches	background check
+issuer_verified	Confirmed through an issuer's public API or a signed credential	provider integration
+Data model
+create table credential_verifications (
+  profile_id uuid references profiles(id) on delete cascade,
+  entry_id text not null,              -- from E0.1
+  section text not null check (section in ('certifications','awards')),
+  state text not null default 'unverified',
+  provider text,                       -- e.g. 'credly', 'open_badges'
+  checked_url text not null,
+  checked_at timestamptz,
+  details jsonb,                       -- non-sensitive evidence (issuer name, issue date)
+  primary key (profile_id, entry_id)
+);
+The state is stored outside the user-editable JSONB so users can't set it themselves; reads are public, writes service-role only.
+Verification flow
+1.	On save, if a certification/award URL changed, enqueue a job.
+2.	Job fetches the URL via an SSRF-safe fetcher: HTTPS only, block private/loopback/link-local IPs after DNS resolution, redirect limit, 5s timeout, response size cap, no cookies.
+3.	If the host matches a supported provider, parse via its official API or a standard format (Open Badges); otherwise only produce link_ok.
+4.	Write the result; show a small badge with tooltip ("Checked {date} against {provider}").
+5.	Re-check on a schedule (e.g. every 30 days) and downgrade if the link dies.
+Edge cases
+•	If the user changes the URL, reset to unverified immediately and re-queue.
+•	Studio regeneration changes entries; E0.1 id reuse prevents orphaned records.
+•	Provider outages must not flip a verified state to unverified on a single failure; require 2–3 consecutive failures.
+•	Add a visible "Report incorrect credential" link; moderation process needed.
+Build link_ok first (~3 days); add one provider integration only after confirming which issuers your users actually cite.
+11. Cross-cutting concerns
+Performance and caching. getPublicProfile is the hot path. Fold counts and socials into the existing select; avoid N+1 calls. Consider short caching for public profiles with invalidation on save.
+SEO. Add og:image generation per profile later; ensure project pages and posts appear in a sitemap; keep profileMeta the single place for meta tags.
+Security checklist. All URLs HTTPS-validated server-side; handles regex-validated; markdown sanitised; RLS enforces ownership independently of app code; rate limits on follow, save and AI generation.
+Accessibility. Follow button state announced (aria-pressed); badges have text, not colour only; print stylesheet preserves heading order.
+Observability. Log verification job outcomes and follow-toggle errors; track Studio publish failures separately from AI failures.
+12. Delivery plan
+Sprint	Work	Exit criteria
+1	E0 (ids, versioning, merge-save, validators), F2, F1	Settings and Studio write via one function; profile posts use author_id; migration run on staging
+2	F3, F4, F6a	Socials visible; now decision implemented; resume prints cleanly in 3 browsers
+3	F5, F7 (core, no images)	Follow works with RLS tests; project pages live with sanitised markdown
+4	F8 (link_ok tier), F6b if demanded	Background job running with SSRF protections; badges shown
+Rollout. Ship each behind a feature flag (e.g. profile_follow, profile_project_pages). Run migrations on staging with a copy of production data. Take a backup before the E0 content backfill.
+13. Risks and open questions
+•	R1: Backfilling author_id by name may mismatch. Mitigation: only auto-match unique names; review the rest.
+•	R2: Studio regeneration could orphan entry ids and verification rows. Mitigation: title-based id reuse; show a pre-publish warning.
+•	R3: JSONB growth. 9 sections × 30 entries × up to 3000 chars is large but bounded (~1 MB worst case); watch row size if body fields are added.
+•	R4: PDF generation on serverless may not be viable; decide runtime first.
+•	Q1: Where do Blog dashboard follower counts currently live? Reuse rather than duplicate.
+•	Q2: Should the following list be public, or counts only?
+•	Q3: Which credential issuers do your members cite most? That decides the first provider integration.
+•	Q4: Is the AI model identifier in the spec (openai/gpt-6-astra) correct? I couldn't verify it; confirm against the gateway's model list before relying on it.

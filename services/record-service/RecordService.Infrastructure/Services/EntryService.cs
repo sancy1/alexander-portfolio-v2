@@ -1,0 +1,258 @@
+// File: RecordService.Infrastructure/Services/EntryService.cs
+// layer:    Infrastructure / Services
+// purpose:  Community-record section/entry CRUD with spec validation
+//           (title<=160, subtitle<=180, description<=3000, tags<=500, https-only url,
+//           max 30 entries per section) and outbox events inside the caller transaction.
+
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
+using RecordService.Application.Interfaces.Messaging;
+using RecordService.Domain.Entities;
+using RecordService.Infrastructure.Persistence;
+using RecordService.Infrastructure.Resilience;
+
+namespace RecordService.Infrastructure.Services;
+
+/// <summary>Validation + persistence for portfolio section entries.</summary>
+public sealed partial class EntryService
+{
+    public static readonly IReadOnlySet<string> Sections = new HashSet<string>(StringComparer.Ordinal)
+    {
+        "about", "projects", "interest", "resume", "experience",
+        "technology", "awards", "certifications", "contact", "now"
+    };
+
+    private const int MaxEntriesPerSection = 30;
+    private const int TitleMax = 160;
+    private const int SubtitleMax = 180;
+    private const int DescriptionMax = 3000;
+    private const int TagsMax = 500;
+    private const int UrlMax = 1000;
+
+    private static readonly Regex HttpsUrl = new(@"^https://", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    private readonly AppDbContext _db;
+    private readonly IOutboxEmitter _outbox;
+    private readonly ILogger<EntryService> _logger;
+
+    public EntryService(AppDbContext db, IOutboxEmitter outbox, ILogger<EntryService> logger)
+    {
+        _db = db;
+        _outbox = outbox;
+        _logger = logger;
+    }
+
+    /// <summary>All entries for a member grouped by section (public read).</summary>
+    public async Task<IReadOnlyList<PortfolioEntry>> ListByMemberAsync(Guid memberId, CancellationToken ct = default)
+        => await _db.PortfolioEntries.AsNoTracking()
+            .Where(e => e.MemberId == memberId)
+            .OrderBy(e => e.Section).ThenBy(e => e.SortOrder).ThenBy(e => e.CreatedAt)
+            .ToListAsync(ct);
+
+    /// <summary>Entries of one section for a member.</summary>
+    public async Task<IReadOnlyList<PortfolioEntry>> ListSectionAsync(
+        Guid memberId, string section, CancellationToken ct = default)
+        => await _db.PortfolioEntries.AsNoTracking()
+            .Where(e => e.MemberId == memberId && e.Section == section)
+            .OrderBy(e => e.SortOrder).ThenBy(e => e.CreatedAt)
+            .ToListAsync(ct);
+
+    /// <summary>Create an entry. Returns null on validation failure.</summary>
+    public async Task<PortfolioEntry?> CreateAsync(
+        Guid memberId, string section, string title, string? subtitle, string? description,
+        string? tags, string? url, string? extraJson, CancellationToken ct = default)
+    {
+        if (!Validate(section, title, subtitle, description, tags, url, out var error))
+        {
+            _logger.LogWarning("Entry create rejected for member {MemberId}: {Error}", memberId, error);
+            return null;
+        }
+
+        var count = await _db.PortfolioEntries.CountAsync(
+            e => e.MemberId == memberId && e.Section == section, ct);
+        if (count >= MaxEntriesPerSection) return null;
+
+        var entry = new PortfolioEntry
+        {
+            MemberId = memberId,
+            Section = section,
+            SortOrder = count,
+            Title = title.Trim(),
+            Subtitle = subtitle?.Trim(),
+            Description = description,
+            Tags = tags?.Trim(),
+            Url = NormalizeUrl(url),
+            Extra = extraJson,
+            CreatedAt = DateTime.UtcNow
+        };
+
+        await _db.Database.ExecuteInResilientTransactionAsync(async () =>
+        {
+            _db.PortfolioEntries.Add(entry);
+            await _outbox.EmitAsync(
+                memberId, "user", "record.entry.created", "record.entry.created",
+                new { entryId = entry.Id, memberId, section, title = entry.Title }, ct: ct);
+            await _db.SaveChangesAsync(ct);
+        }, ct);
+
+        return entry;
+    }
+
+    /// <summary>Update an owned entry. Returns null when missing/forbidden/invalid.</summary>
+    public async Task<PortfolioEntry?> UpdateAsync(
+        Guid entryId, Guid memberId,
+        string? title, string? subtitle, string? description,
+        string? tags, string? url, string? extraJson, int? sortOrder, CancellationToken ct = default)
+    {
+        var entry = await _db.PortfolioEntries.FirstOrDefaultAsync(
+            e => e.Id == entryId && e.MemberId == memberId, ct);
+        if (entry is null) return null;
+
+        var newTitle = title?.Trim() ?? entry.Title;
+        var newSubtitle = subtitle?.Trim() ?? entry.Subtitle;
+        var newDescription = description ?? entry.Description;
+        var newTags = tags?.Trim() ?? entry.Tags;
+        var newUrl = url is null ? entry.Url : NormalizeUrl(url);
+
+        if (!Validate(entry.Section, newTitle, newSubtitle, newDescription, newTags, newUrl, out var error))
+        {
+            _logger.LogWarning("Entry update rejected for {EntryId}: {Error}", entryId, error);
+            return null;
+        }
+
+        entry.Title = newTitle;
+        entry.Subtitle = newSubtitle;
+        entry.Description = newDescription;
+        entry.Tags = newTags;
+        entry.Url = newUrl;
+        if (extraJson is not null) entry.Extra = extraJson;
+        if (sortOrder.HasValue) entry.SortOrder = sortOrder.Value;
+        entry.UpdatedAt = DateTime.UtcNow;
+
+        await _db.Database.ExecuteInResilientTransactionAsync(async () =>
+        {
+            await _outbox.EmitAsync(
+                memberId, "user", "record.entry.updated", "record.entry.updated",
+                new { entryId = entry.Id, memberId, section = entry.Section }, ct: ct);
+            await _db.SaveChangesAsync(ct);
+        }, ct);
+
+        return entry;
+    }
+
+    /// <summary>Delete an owned entry.</summary>
+    public async Task<bool> DeleteAsync(Guid entryId, Guid memberId, CancellationToken ct = default)
+    {
+        var entry = await _db.PortfolioEntries.FirstOrDefaultAsync(
+            e => e.Id == entryId && e.MemberId == memberId, ct);
+        if (entry is null) return false;
+
+        await _db.Database.ExecuteInResilientTransactionAsync(async () =>
+        {
+            _db.PortfolioEntries.Remove(entry);
+            await _outbox.EmitAsync(
+                memberId, "user", "record.entry.deleted", "record.entry.deleted",
+                new { entryId, memberId, section = entry.Section }, priority: "high", ct: ct);
+            await _db.SaveChangesAsync(ct);
+        }, ct);
+
+        return true;
+    }
+
+    /// <summary>Reorder entries within a section (ids in desired order).</summary>
+    public async Task<bool> ReorderAsync(Guid memberId, string section, IReadOnlyList<Guid> orderedIds, CancellationToken ct = default)
+    {
+        if (!Sections.Contains(section) || orderedIds.Count > MaxEntriesPerSection) return false;
+
+        var entries = await _db.PortfolioEntries
+            .Where(e => e.MemberId == memberId && e.Section == section)
+            .ToListAsync(ct);
+        var byId = entries.ToDictionary(e => e.Id);
+
+        var order = 0;
+        foreach (var id in orderedIds)
+        {
+            if (byId.TryGetValue(id, out var e)) e.SortOrder = order++;
+        }
+        // Entries not in the list keep their relative order after the listed ones.
+        foreach (var e in entries.Where(e => !orderedIds.Contains(e.Id)).OrderBy(e => e.SortOrder))
+        {
+            e.SortOrder = order++;
+        }
+
+        await _db.SaveChangesAsync(ct);
+        return true;
+    }
+
+    /// <summary>Replace an entire section atomically (Studio publish / bulk save).</summary>
+    /// <remarks>Per-key merge semantics: only the named section is replaced; other
+    /// sections are untouched (E0.3 from the implementation plan).</remarks>
+    public async Task<bool> ReplaceSectionAsync(
+        Guid memberId, string section, IReadOnlyList<EntryDraft> drafts, CancellationToken ct = default)
+    {
+        if (!Sections.Contains(section) || drafts.Count > MaxEntriesPerSection) return false;
+        foreach (var d in drafts)
+        {
+            if (!Validate(section, d.Title, d.Subtitle, d.Description, d.Tags, d.Url, out _)) return false;
+        }
+
+        await _db.Database.ExecuteInResilientTransactionAsync(async () =>
+        {
+            var existing = await _db.PortfolioEntries
+                .Where(e => e.MemberId == memberId && e.Section == section)
+                .ToListAsync(ct);
+            _db.PortfolioEntries.RemoveRange(existing);
+
+            var now = DateTime.UtcNow;
+            var order = 0;
+            foreach (var d in drafts)
+            {
+                _db.PortfolioEntries.Add(new PortfolioEntry
+                {
+                    MemberId = memberId,
+                    Section = section,
+                    SortOrder = order++,
+                    Title = d.Title.Trim(),
+                    Subtitle = d.Subtitle?.Trim(),
+                    Description = d.Description,
+                    Tags = d.Tags?.Trim(),
+                    Url = NormalizeUrl(d.Url),
+                    Extra = d.ExtraJson,
+                    CreatedAt = now
+                });
+            }
+
+            await _outbox.EmitAsync(
+                memberId, "user", "record.section.replaced", "record.section.replaced",
+                new { memberId, section, count = drafts.Count }, ct: ct);
+            await _db.SaveChangesAsync(ct);
+        }, ct);
+
+        return true;
+    }
+
+    /// <summary>Draft for bulk section writes.</summary>
+    public sealed record EntryDraft(
+        string Title, string? Subtitle, string? Description,
+        string? Tags, string? Url, string? ExtraJson);
+
+    private static bool Validate(
+        string section, string title, string? subtitle, string? description,
+        string? tags, string? url, out string? error)
+    {
+        error = null;
+        if (!Sections.Contains(section)) { error = "unknown section"; return false; }
+        if (string.IsNullOrWhiteSpace(title) || title.Trim().Length > TitleMax) { error = "invalid title"; return false; }
+        if (subtitle is not null && subtitle.Length > SubtitleMax) { error = "subtitle too long"; return false; }
+        if (description is not null && description.Length > DescriptionMax) { error = "description too long"; return false; }
+        if (tags is not null && tags.Length > TagsMax) { error = "tags too long"; return false; }
+        if (url is not null && url.Length > UrlMax) { error = "url too long"; return false; }
+        if (!string.IsNullOrWhiteSpace(url) && !HttpsUrl.IsMatch(url.Trim())) { error = "url must be https"; return false; }
+        return true;
+    }
+
+    private static string? NormalizeUrl(string? url)
+        => string.IsNullOrWhiteSpace(url) ? null : url.Trim();
+}

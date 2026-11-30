@@ -215,11 +215,16 @@ public class AppDbContext : DbContext
                 .HasMaxLength(200);
             
             entity.Property(e => e.AvatarUrl).HasMaxLength(500);
-            
+
+            entity.Property(e => e.Username).HasMaxLength(50);
+            entity.HasIndex(e => e.Username).IsUnique();
+            entity.Property(e => e.ContactEmail).HasMaxLength(255);
+            entity.Property(e => e.IsAvailable).HasDefaultValue(false);
+
             entity.Property(e => e.Status)
                 .IsRequired()
                 .HasConversion<int>();
-            
+
             entity.Property(e => e.CreatedAt).IsRequired();
         });
 

@@ -44,7 +44,20 @@ public class SocialUser
     public string? Location { get; private set; }
     public string? Website { get; private set; }
     [Column(TypeName = "jsonb")] // 🔐 Rules Applied: Explicit database JSONB enforcement!
-    public string? SocialLinks { get; private set; } 
+    public string? SocialLinks { get; private set; }
+
+    // ============================================================================
+    // COMMUNITY RECORD FIELDS (public portfolio profile)
+    // ============================================================================
+
+    /// <summary>Public URL slug for /u/{username}. Unique, lowercase, nullable until claimed.</summary>
+    public string? Username { get; private set; }
+
+    /// <summary>Public contact email shown on the record Contact page. Distinct from login Email.</summary>
+    public string? ContactEmail { get; private set; }
+
+    /// <summary>True when the member signals "open to opportunities" on their public record.</summary>
+    public bool IsAvailable { get; private set; }
 
     // EF Core constructor
     private SocialUser() { }
@@ -74,7 +87,10 @@ public class SocialUser
         string? phone = null,
         string? location = null,
         string? website = null,
-        string? socialLinks = null)
+        string? socialLinks = null,
+        string? username = null,
+        string? contactEmail = null,
+        bool? isAvailable = null)
     {
         if (fullName != null) FullName = fullName;
         if (jobTitle != null) JobTitle = jobTitle;
@@ -85,6 +101,9 @@ public class SocialUser
         if (location != null) Location = location;
         if (website != null) Website = website;
         if (socialLinks != null) SocialLinks = socialLinks;
+        if (username != null) Username = username.Trim().ToLowerInvariant();
+        if (contactEmail != null) ContactEmail = contactEmail.Trim().ToLowerInvariant();
+        if (isAvailable.HasValue) IsAvailable = isAvailable.Value;
         
         UpdatedAt = DateTime.UtcNow;
     }

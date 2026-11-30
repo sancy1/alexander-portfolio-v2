@@ -1,0 +1,59 @@
+name: Deploy Record Service
+
+on:
+  push:
+    paths:
+      - 'services/record-service/**'
+      - '.github/workflows/deploy-record-service.yml'
+    branches:
+      - main
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository_owner }}/record-service
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Log in to Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and Push Docker Image
+        run: |
+          cd services/record-service
+          docker build -t ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ github.sha }} -f Dockerfile .
+          docker push ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ github.sha }}
+
+      - name: Check Render secrets
+        id: render-check
+        run: |
+          if [ -z "${{ secrets.RENDER_API_KEY }}" ] || [ -z "${{ secrets.RENDER_RECORD_SERVICE_ID }}" ]; then
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::RENDER_API_KEY or RENDER_RECORD_SERVICE_ID secret is missing — skipping Render deploy."
+          elif [[ "${{ secrets.RENDER_RECORD_SERVICE_ID }}" != srv-* ]]; then
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::RENDER_RECORD_SERVICE_ID must be the full service ID starting with 'srv-'."
+          else
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Deploy to Render
+        if: steps.render-check.outputs.configured == 'true'
+        run: |
+          curl -sS -X POST \
+            "https://api.render.com/v1/services/${{ secrets.RENDER_RECORD_SERVICE_ID }}/deploys" \
+            -H "Authorization: Bearer ${{ secrets.RENDER_API_KEY }}" \
+            -H "Content-Type: application/json" \
+            -d '{"clearCache":"do_not_clear"}' \
+            -w '\nHTTP %{http_code}\n' \
+            -f

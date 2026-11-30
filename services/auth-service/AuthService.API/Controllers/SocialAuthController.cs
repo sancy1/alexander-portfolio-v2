@@ -525,7 +525,10 @@ public class SocialAuthController : ControllerBase
             website = user.Website,
             socialLinks = string.IsNullOrEmpty(user.SocialLinks)
                 ? null
-                : System.Text.Json.JsonSerializer.Deserialize<object>(user.SocialLinks)
+                : System.Text.Json.JsonSerializer.Deserialize<object>(user.SocialLinks),
+            username = user.Username,
+            contactEmail = user.ContactEmail,
+            isAvailable = user.IsAvailable
         });
     }
 
@@ -596,7 +599,10 @@ public class SocialAuthController : ControllerBase
             request.Phone,
             request.Location,
             request.Website,
-            request.SocialLinks
+            request.SocialLinks,
+            request.Username,
+            request.ContactEmail,
+            request.IsAvailable
         );
 
         var result = await _mediator.Send(command);

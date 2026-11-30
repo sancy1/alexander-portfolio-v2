@@ -168,6 +168,13 @@ func main() {
 			Enabled:    apiKey != "",
 			PathPrefix: "/api/v1", // Risk service uses /api/v1/outbox
 		},
+		{
+			Name:       "record-service",
+			URL:        getEnvOrDefault("RECORD_SERVICE_URL", "http://localhost:5295"),
+			APIKey:     apiKey,
+			Enabled:    apiKey != "",
+			PathPrefix: "/api/v1", // Record service uses /api/v1/outbox
+		},
 	}
 
 	// Newsletter email pipeline (blog.newsletter.* → SMTP/SES). Degrades to a

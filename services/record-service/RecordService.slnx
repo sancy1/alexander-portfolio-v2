@@ -1,0 +1,6 @@
+<Solution>
+  <Project Path="RecordService.API/RecordService.API.csproj" />
+  <Project Path="RecordService.Application/RecordService.Application.csproj" />
+  <Project Path="RecordService.Domain/RecordService.Domain.csproj" />
+  <Project Path="RecordService.Infrastructure/RecordService.Infrastructure.csproj" />
+</Solution>

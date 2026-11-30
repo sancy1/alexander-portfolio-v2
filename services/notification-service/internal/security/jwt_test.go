@@ -26,9 +26,10 @@ func TestValidateTokenAcceptsAuthServiceClaims(t *testing.T) {
 	}
 
 	gotID, gotType, err := ValidateToken(tokenString, &config.JWTConfig{
-		Secret:   "test-secret",
-		Issuer:   "auth-service",
-		Audience: "portfolio-api",
+		Secret:     "test-secret",
+		Issuer:     "auth-service",
+		Audience:   "portfolio-api",
+		AllowHS256: true,
 	})
 	if err != nil {
 		t.Fatalf("ValidateToken returned error: %v", err)

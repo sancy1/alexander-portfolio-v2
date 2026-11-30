@@ -1,0 +1,13 @@
+title = "alexander-portfolio-v2 gitleaks config"
+
+[extend]
+useDefault = true
+
+# The ImageKit private key in deploy/oracle/env-files/landing-page-service.env.example
+# was committed in 39174fd and later replaced with a placeholder. The key must be
+# rotated in the ImageKit dashboard; this allowlist only suppresses the historical
+# finding so CI stays green. It is scoped to that single commit and file path.
+[allowlist]
+description = "Rotated ImageKit key in historical env example"
+commits = ["39174fdaf15ca2e8bf17a6c93bdbfe97dddcbc3d"]
+paths = ['''deploy/oracle/env-files/landing-page-service\.env\.example''']

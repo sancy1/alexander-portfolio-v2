@@ -17,6 +17,9 @@ jobs:
     # TEMPORARILY DISABLED - enable when ai-studio is ready (S15+)
     if: false
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
     steps:
       - uses: actions/checkout@v4
 

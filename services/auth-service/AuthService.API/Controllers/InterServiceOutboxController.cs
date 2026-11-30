@@ -71,8 +71,8 @@ public class InterServiceOutboxController : ControllerBase
     /// </summary>
     private static readonly HashSet<string> AllowedConsumers = new(StringComparer.Ordinal)
     {
-        "notification-,
-        "activity-service"service",
+        "notification-service",
+        "activity-service",
         "blog-service"
     };
 

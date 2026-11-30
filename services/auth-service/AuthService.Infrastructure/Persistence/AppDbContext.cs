@@ -155,6 +155,8 @@ public class AppDbContext : DbContext
     public DbSet<OutboxMessage> OutboxMessages { get; set; }
     public DbSet<OutboxMessageConsumer> OutboxMessageConsumers { get; set; }
     public DbSet<EventRoute> EventRoutes { get; set; }
+    public DbSet<UserSession> UserSessions { get; set; }
+    public DbSet<UserUiPrefs> UserUiPrefs { get; set; }
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -220,6 +222,8 @@ public class AppDbContext : DbContext
             entity.HasIndex(e => e.Username).IsUnique();
             entity.Property(e => e.ContactEmail).HasMaxLength(255);
             entity.Property(e => e.IsAvailable).HasDefaultValue(false);
+            entity.Property(e => e.PublicProfile).HasDefaultValue(true);
+            entity.Property(e => e.ShowActivity).HasDefaultValue(true);
 
             entity.Property(e => e.Status)
                 .IsRequired()
@@ -302,6 +306,26 @@ public class AppDbContext : DbContext
             entity.HasIndex(e => new { e.EventType, e.TargetService })
                 .IsUnique()
                 .HasDatabaseName("UQ_EventRoutes_EventType_TargetService");
+        });
+
+        // UserSession Configuration (Settings > Security > Active sessions)
+        modelBuilder.Entity<UserSession>(entity =>
+        {
+            entity.ToTable("UserSessions");
+            entity.HasKey(e => e.Id);
+            entity.Property(e => e.Jti).HasMaxLength(100);
+            entity.Property(e => e.DeviceLabel).HasMaxLength(200);
+            entity.Property(e => e.UserAgent).HasMaxLength(500);
+            entity.Property(e => e.IpAddress).HasMaxLength(50);
+            entity.HasIndex(e => new { e.UserId, e.RevokedAt })
+                .HasDatabaseName("IX_UserSessions_UserId_RevokedAt");
+        });
+
+        // UserUiPrefs Configuration (Settings > Appearance; JSONB blob, no per-key columns)
+        modelBuilder.Entity<UserUiPrefs>(entity =>
+        {
+            entity.ToTable("UserUiPrefs");
+            entity.HasKey(e => e.UserId);
         });
     }
 }

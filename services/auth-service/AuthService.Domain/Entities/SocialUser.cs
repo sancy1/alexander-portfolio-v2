@@ -59,6 +59,12 @@ public class SocialUser
     /// <summary>True when the member signals "open to opportunities" on their public record.</summary>
     public bool IsAvailable { get; private set; }
 
+    /// <summary>When true, the public profile page /u/{username} is visible to anyone.</summary>
+    public bool PublicProfile { get; private set; } = true;
+
+    /// <summary>When true, recent reads/posts activity is shown publicly on the record.</summary>
+    public bool ShowActivity { get; private set; } = true;
+
     // EF Core constructor
     private SocialUser() { }
 
@@ -105,6 +111,14 @@ public class SocialUser
         if (contactEmail != null) ContactEmail = contactEmail.Trim().ToLowerInvariant();
         if (isAvailable.HasValue) IsAvailable = isAvailable.Value;
         
+        UpdatedAt = DateTime.UtcNow;
+    }
+
+    /// <summary>Update privacy/visibility flags (Settings > Profile visibility card).</summary>
+    public void UpdateVisibility(bool? publicProfile, bool? showActivity)
+    {
+        if (publicProfile.HasValue) PublicProfile = publicProfile.Value;
+        if (showActivity.HasValue) ShowActivity = showActivity.Value;
         UpdatedAt = DateTime.UtcNow;
     }
 

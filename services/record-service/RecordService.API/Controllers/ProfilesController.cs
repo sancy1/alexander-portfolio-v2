@@ -19,12 +19,16 @@ public sealed class ProfilesController : ControllerBase
 {
     private readonly ProfileService _profiles;
     private readonly BlogPostsService _blogPosts;
+    private readonly AuthProfileSyncService _authSync;
     private readonly IAuthContext _auth;
 
-    public ProfilesController(ProfileService profiles, BlogPostsService blogPosts, IAuthContext auth)
+    public ProfilesController(
+        ProfileService profiles, BlogPostsService blogPosts,
+        AuthProfileSyncService authSync, IAuthContext auth)
     {
         _profiles = profiles;
         _blogPosts = blogPosts;
+        _authSync = authSync;
         _auth = auth;
     }
 
@@ -81,6 +85,12 @@ public sealed class ProfilesController : ControllerBase
             IsAvailable: req.IsAvailable);
 
         var (member, error) = await _profiles.UpdateProfileAsync(_auth.Current.UserId, update, ct);
+        if (error is null)
+        {
+            // F2: keep auth-service SocialUser in sync (best-effort; auth's
+            // profile_updated event re-syncs record_members afterwards).
+            await _authSync.SyncAsync(update, BearerToken(), ct);
+        }
         return error switch
         {
             null => Ok(new { ok = true, username = member!.Username }),
@@ -90,6 +100,7 @@ public sealed class ProfilesController : ControllerBase
             "invalid_username" => BadRequest(new { message = "Username must be 3-50 chars: lowercase letters, digits, hyphens" }),
             "invalid_website" => BadRequest(new { message = "Website must start with http:// or https://" }),
             "invalid_contact_email" => BadRequest(new { message = "Contact email is invalid" }),
+            "invalid_social_links" => BadRequest(new { message = "Social links must be valid handles or https URLs" }),
             _ when error.EndsWith("_too_long") || error == "social_links_too_large" =>
                 BadRequest(new { message = "Field exceeds maximum length", code = error }),
             _ => BadRequest(new { message = error })
@@ -124,6 +135,15 @@ public sealed class ProfilesController : ControllerBase
 
         var taken = await _profiles.IsUsernameTakenAsync(username, _auth.Current.UserId, ct);
         return Ok(new { username = username.Trim().ToLowerInvariant(), available = !taken });
+    }
+
+    private string? BearerToken()
+    {
+        var header = Request.Headers.Authorization.ToString();
+        const string prefix = "Bearer ";
+        return header.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
+            ? header[prefix.Length..].Trim()
+            : null;
     }
 
     private static object ToDto(PublicProfile p) => new
@@ -171,6 +191,7 @@ public sealed class ProfilesController : ControllerBase
                 description = e.Description,
                 tags = e.Tags,
                 url = e.Url,
+                slug = e.Slug,
                 extra = string.IsNullOrEmpty(e.Extra)
                     ? null
                     : System.Text.Json.JsonSerializer.Deserialize<object>(e.Extra),

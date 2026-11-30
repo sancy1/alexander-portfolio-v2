@@ -124,6 +124,8 @@ ACTIONS: dict[str, tuple[str, bool]] = {
             "Return ONLY valid JSON — no markdown fences, no commentary. "
             "Use only facts present in the input; never invent employers, dates, degrees, "
             "awards, metrics, or links. Fill only sections supported by the input material. "
+            "The 'now' section holds at most one entry describing what the member is currently "
+            "working on; emit it only when the input mentions current work, otherwise omit it. "
             "The input below contains the member's profile summary and writer brief.\n\nInput:\n{content}"
         ),
         False,

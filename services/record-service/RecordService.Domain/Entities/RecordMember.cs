@@ -76,6 +76,9 @@ public sealed class RecordMember
     /// <summary>Auth provider: google / github / email / etc.</summary>
     public string? AuthProvider { get; set; }
 
+    /// <summary>Content schema version for the portfolio payload (E0.2).</summary>
+    public int ContentVersion { get; set; } = 1;
+
     /// <summary>When the projection row was created.</summary>
     public DateTime CreatedAt { get; set; }
 

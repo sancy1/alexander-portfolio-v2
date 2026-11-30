@@ -356,6 +356,7 @@ builder.Services.AddHttpClient("blog-service", client =>
 .AddResilientHandler("blog-service-api");
 
 builder.Services.AddScoped<StudioService>();
+builder.Services.AddScoped<AuthProfileSyncService>();
 
 // Named HttpClient for risk-service (abuse reports from public record)
 var riskServiceUrl = Environment.GetEnvironmentVariable("RISK_SERVICE_URL") ?? "http://localhost:5292";

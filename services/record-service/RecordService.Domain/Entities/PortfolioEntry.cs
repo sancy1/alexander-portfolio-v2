@@ -40,6 +40,12 @@ public sealed class PortfolioEntry
     public string? Url { get; set; }
 
     /// <summary>
+    /// Stable URL slug for detail pages (projects: /u/{username}/projects/{slug}).
+    /// Generated from the title on create, unique per member, never changed by renames.
+    /// </summary>
+    public string? Slug { get; set; }
+
+    /// <summary>
     /// Section-specific structured payload as jsonb. Examples:
     ///   projects:    { slug, bodyMarkdown, repoUrl, liveUrl, role, period, showPreview, socialTags[], attachments[] }
     ///   resume:      { fileAssetId, fileName, fileUrl, parsedAt }

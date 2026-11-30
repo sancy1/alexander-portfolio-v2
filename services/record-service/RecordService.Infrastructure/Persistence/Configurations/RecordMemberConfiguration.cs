@@ -57,6 +57,8 @@ public sealed class RecordMemberConfiguration : IEntityTypeConfiguration<RecordM
 
         builder.Property(e => e.SyncedAt).HasColumnName("synced_at").HasColumnType("timestamptz").IsRequired();
         builder.Property(e => e.AuthProvider).HasColumnName("auth_provider").HasColumnType("varchar(20)");
+        builder.Property(e => e.ContentVersion).HasColumnName("content_version").HasColumnType("integer").IsRequired()
+            .HasDefaultValue(1);
 
         builder.Property(e => e.CreatedAt).HasColumnName("created_at").HasColumnType("timestamptz").IsRequired()
             .HasDefaultValueSql("now()");

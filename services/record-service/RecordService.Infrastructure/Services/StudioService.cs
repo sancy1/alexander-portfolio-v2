@@ -139,6 +139,7 @@ public sealed class StudioService
         Add("Achievements and awards", b.Achievements);
         Add("Education", b.Education);
         Add("Interests", b.Interests);
+        Add("What are you working on right now", b.Now);
         Add("Tone", b.Tone);
         Add("Audience", b.Audience);
         Add("Notes", b.Notes);
@@ -297,6 +298,7 @@ public sealed record StudioBrief(
     string? Achievements = null,
     string? Education = null,
     string? Interests = null,
+    string? Now = null,
     string? Tone = null,
     string? Audience = null,
     string? Notes = null);

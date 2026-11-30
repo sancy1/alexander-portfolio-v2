@@ -120,6 +120,7 @@ public sealed class EntriesController : ControllerBase
         description = e.Description,
         tags = e.Tags,
         url = e.Url,
+        slug = e.Slug,
         extra = string.IsNullOrEmpty(e.Extra)
             ? null
             : System.Text.Json.JsonSerializer.Deserialize<object>(e.Extra),

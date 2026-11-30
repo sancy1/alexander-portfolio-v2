@@ -143,7 +143,9 @@ public sealed class ProfileService
         if (update.SocialLinks is not null)
         {
             if (update.SocialLinks.Length > 4000) return (null, "social_links_too_large");
-            member.SocialLinks = update.SocialLinks;
+            var normalized = NormalizeSocialLinks(update.SocialLinks);
+            if (normalized is null) return (null, "invalid_social_links");
+            member.SocialLinks = normalized;
         }
         if (update.ContactEmail is not null)
         {
@@ -197,6 +199,50 @@ public sealed class ProfileService
         if (u.Website is { Length: > 300 }) return "website_too_long";
         if (u.ContactEmail is { Length: > 200 }) return "contact_email_too_long";
         return null;
+    }
+
+    // F3: social handle validation. Known keys accept a handle or an https URL;
+    // unknown keys are only allowed with https URLs. Anything else (javascript:,
+    // spaces, overlong) is rejected.
+    private static readonly IReadOnlyDictionary<string, Regex> SocialHandlePatterns =
+        new Dictionary<string, Regex>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["github"] = new(@"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$", RegexOptions.Compiled),
+            ["x"] = new(@"^[A-Za-z0-9_]{1,15}$", RegexOptions.Compiled),
+            ["twitter"] = new(@"^[A-Za-z0-9_]{1,15}$", RegexOptions.Compiled),
+            ["linkedin"] = new(@"^[A-Za-z0-9-]{3,100}$", RegexOptions.Compiled),
+            ["instagram"] = new(@"^[A-Za-z0-9._]{1,30}$", RegexOptions.Compiled),
+            ["facebook"] = new(@"^[A-Za-z0-9.]{1,50}$", RegexOptions.Compiled),
+            ["youtube"] = new(@"^@?[A-Za-z0-9_-]{1,50}$", RegexOptions.Compiled),
+        };
+
+    private static string? NormalizeSocialLinks(string json)
+    {
+        JsonElement root;
+        try { root = JsonDocument.Parse(json).RootElement.Clone(); }
+        catch (JsonException) { return null; }
+        if (root.ValueKind != JsonValueKind.Object) return null;
+
+        var output = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var prop in root.EnumerateObject())
+        {
+            if (prop.Value.ValueKind != JsonValueKind.String) return null;
+            var value = prop.Value.GetString()?.Trim();
+            if (string.IsNullOrEmpty(value)) continue;
+            if (value.Length > 300) return null;
+
+            var isHttps = value.StartsWith("https://", StringComparison.OrdinalIgnoreCase);
+            if (SocialHandlePatterns.TryGetValue(prop.Name, out var pattern))
+            {
+                if (!isHttps && !pattern.IsMatch(value)) return null;
+            }
+            else if (!isHttps)
+            {
+                return null; // unknown keys must be https URLs
+            }
+            output[prop.Name.ToLowerInvariant()] = value;
+        }
+        return JsonSerializer.Serialize(output);
     }
 
     private static string? Truncate(string? value, int max)

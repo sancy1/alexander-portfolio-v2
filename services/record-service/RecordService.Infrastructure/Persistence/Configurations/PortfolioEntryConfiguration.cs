@@ -36,6 +36,7 @@ public sealed class PortfolioEntryConfiguration : IEntityTypeConfiguration<Portf
         builder.Property(e => e.Description).HasColumnName("description").HasColumnType("text");
         builder.Property(e => e.Tags).HasColumnName("tags").HasColumnType("varchar(500)");
         builder.Property(e => e.Url).HasColumnName("url").HasColumnType("varchar(1000)");
+        builder.Property(e => e.Slug).HasColumnName("slug").HasColumnType("varchar(80)");
         builder.Property(e => e.Extra).HasColumnName("extra").HasColumnType("jsonb");
 
         builder.Property(e => e.CreatedAt).HasColumnName("created_at").HasColumnType("timestamptz").IsRequired()
@@ -45,5 +46,11 @@ public sealed class PortfolioEntryConfiguration : IEntityTypeConfiguration<Portf
         // Public profile read path: all entries for one member, grouped by section.
         builder.HasIndex(e => new { e.MemberId, e.Section, e.SortOrder })
             .HasDatabaseName("idx_portfolio_entries_member_section");
+
+        // Stable per-member slug for detail pages (F7). Unique when present.
+        builder.HasIndex(e => new { e.MemberId, e.Slug })
+            .IsUnique()
+            .HasFilter("slug IS NOT NULL")
+            .HasDatabaseName("ux_portfolio_entries_member_slug");
     }
 }

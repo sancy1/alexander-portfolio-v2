@@ -84,6 +84,7 @@ public sealed partial class EntryService
             Description = description,
             Tags = tags?.Trim(),
             Url = NormalizeUrl(url),
+            Slug = await GenerateSlugAsync(memberId, title, null, ct),
             Extra = extraJson,
             CreatedAt = DateTime.UtcNow
         };
@@ -205,10 +206,31 @@ public sealed partial class EntryService
                 .ToListAsync(ct);
             _db.PortfolioEntries.RemoveRange(existing);
 
+            // R2 mitigation: reuse slugs by title match so detail-page links and
+            // verification rows survive Studio regeneration.
+            var slugByTitle = existing
+                .Where(e => e.Slug is not null)
+                .GroupBy(e => e.Title.Trim(), StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(g => g.Key, g => g.First().Slug!, StringComparer.OrdinalIgnoreCase);
+            var usedSlugs = (await _db.PortfolioEntries
+                    .Where(e => e.MemberId == memberId && e.Slug != null && e.Section != section)
+                    .Select(e => e.Slug!)
+                    .ToListAsync(ct))
+                .ToHashSet(StringComparer.Ordinal);
+            // Slugs of the section being replaced are freed; reused ones are
+            // re-added below as they are assigned.
+            foreach (var old in existing.Where(e => e.Slug is not null))
+                usedSlugs.Remove(old.Slug!);
+
             var now = DateTime.UtcNow;
             var order = 0;
             foreach (var d in drafts)
             {
+                var slug = slugByTitle.TryGetValue(d.Title.Trim(), out var reused) && !usedSlugs.Contains(reused)
+                    ? reused
+                    : await GenerateUniqueSlugAsync(memberId, d.Title, usedSlugs, ct);
+                usedSlugs.Add(slug);
+
                 _db.PortfolioEntries.Add(new PortfolioEntry
                 {
                     MemberId = memberId,
@@ -219,6 +241,7 @@ public sealed partial class EntryService
                     Description = d.Description,
                     Tags = d.Tags?.Trim(),
                     Url = NormalizeUrl(d.Url),
+                    Slug = slug,
                     Extra = d.ExtraJson,
                     CreatedAt = now
                 });
@@ -255,4 +278,41 @@ public sealed partial class EntryService
 
     private static string? NormalizeUrl(string? url)
         => string.IsNullOrWhiteSpace(url) ? null : url.Trim();
+
+    // ------------------------------------------------------------------
+    // Slug generation (F7 / E0.1) — stable per member, [a-z0-9-], max 80.
+    // ------------------------------------------------------------------
+
+    private async Task<string?> GenerateSlugAsync(Guid memberId, string title, string? excludeEntryId, CancellationToken ct)
+    {
+        var used = (await _db.PortfolioEntries
+                .Where(e => e.MemberId == memberId && e.Slug != null)
+                .Select(e => e.Slug!)
+                .ToListAsync(ct))
+            .ToHashSet(StringComparer.Ordinal);
+        return await GenerateUniqueSlugAsync(memberId, title, used, ct);
+    }
+
+    private static async Task<string> GenerateUniqueSlugAsync(
+        Guid memberId, string title, HashSet<string> used, CancellationToken ct)
+    {
+        var baseSlug = Slugify(title);
+        if (used.Add(baseSlug)) return baseSlug;
+        for (var i = 2; i < 100; i++)
+        {
+            var candidate = $"{baseSlug}-{i}";
+            if (candidate.Length <= 80 && used.Add(candidate)) return candidate;
+        }
+        return $"{baseSlug}-{Guid.NewGuid():N}"[..80];
+    }
+
+    private static string Slugify(string title)
+    {
+        var chars = title.Trim().ToLowerInvariant()
+            .Select(c => char.IsLetterOrDigit(c) ? c : '-')
+            .ToArray();
+        var slug = string.Join('-', new string(chars).Split('-', StringSplitOptions.RemoveEmptyEntries));
+        if (slug.Length > 80) slug = slug[..80].TrimEnd('-');
+        return string.IsNullOrEmpty(slug) ? "entry" : slug;
+    }
 }

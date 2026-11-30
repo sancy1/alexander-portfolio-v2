@@ -42,7 +42,7 @@ public sealed class StudioController : ControllerBase
         var brief = new StudioBrief(
             req.FullName, req.CurrentRole, req.YearsOfExperience, req.CompanyOrSchool,
             req.Location, req.KeySkills, req.ProjectsBuilt, req.Achievements,
-            req.Education, req.Interests, req.Tone, req.Audience, req.Notes);
+            req.Education, req.Interests, req.Now, req.Tone, req.Audience, req.Notes);
 
         var result = await _studio.GenerateFullAsync(
             _auth.Current.UserId, brief, BearerToken(), ct);
@@ -117,6 +117,7 @@ public sealed class StudioController : ControllerBase
         public string? Achievements { get; set; }
         public string? Education { get; set; }
         public string? Interests { get; set; }
+        public string? Now { get; set; }
         public string? Tone { get; set; }
         public string? Audience { get; set; }
         public string? Notes { get; set; }

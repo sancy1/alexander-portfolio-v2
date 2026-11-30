@@ -16,8 +16,11 @@ using AuthService.Application.Interfaces.Security;
 using AuthService.Application.Interfaces.Services;
 using AuthService.Application.Common;
 using AuthService.Domain.Entities;
+using AuthService.Domain.Interfaces;
 using AuthService.Infrastructure.Persistence;
+using AuthService.API.Security;
 using Microsoft.Extensions.Options;
+using OtpNet;
 
 namespace AuthService.API.Controllers;
 
@@ -34,6 +37,7 @@ public class SocialAuthController : ControllerBase
     private readonly ITokenBlacklistService _tokenBlacklistService;
     private readonly JwtSettings _jwtSettings;
     private readonly AppDbContext _db;
+    private readonly IJwtGenerator _jwtGenerator;
 
     private const string AuthCookieName = "access_token";
     private const string OAuthStateCookieName = "oauth_state";
@@ -47,7 +51,8 @@ public class SocialAuthController : ControllerBase
         IAdminKeyValidator adminKeyValidator,
         ITokenBlacklistService tokenBlacklistService,
         IOptions<JwtSettings> jwtSettings,
-        AppDbContext db)
+        AppDbContext db,
+        IJwtGenerator jwtGenerator)
     {
         _mediator = mediator;
         _httpClientFactory = httpClientFactory;
@@ -58,7 +63,72 @@ public class SocialAuthController : ControllerBase
         _tokenBlacklistService = tokenBlacklistService;
         _jwtSettings = jwtSettings.Value;
         _db = db;
+        _jwtGenerator = jwtGenerator;
     }
+
+    /// <summary>True when the user has completed TOTP 2FA enrollment.</summary>
+    private async Task<bool> IsTwoFactorEnabledAsync(Guid userId)
+    {
+        var settings = await _db.UserSecuritySettings.FindAsync(userId);
+        return settings?.TotpEnabled == true;
+    }
+
+    /// <summary>
+    /// Second-factor login step. The OAuth callback returns a short-lived
+    /// pending token (purpose=2fa_pending, 5 min) when the user has 2FA on;
+    /// this endpoint verifies the TOTP code and issues the real session.
+    /// </summary>
+    [AllowAnonymous]
+    [HttpPost("2fa/verify-login")]
+    public async Task<IActionResult> VerifyTwoFactorLogin([FromBody] TwoFactorLoginRequest request)
+    {
+        if (string.IsNullOrEmpty(request.PendingToken) || string.IsNullOrEmpty(request.Code))
+        {
+            return BadRequest(new { message = "pendingToken and code are required" });
+        }
+
+        var userId = _jwtGenerator.ValidateTwoFactorPendingToken(request.PendingToken);
+        if (userId == null)
+        {
+            return Unauthorized(new { message = "Invalid or expired pending token. Please log in again." });
+        }
+
+        var settings = await _db.UserSecuritySettings.FindAsync(userId.Value);
+        if (settings?.TotpEnabled != true || settings.TotpSecretEncrypted == null)
+        {
+            return BadRequest(new { message = "2FA is not enabled for this account." });
+        }
+
+        string secret;
+        try { secret = SecretProtector.Decrypt(settings.TotpSecretEncrypted); }
+        catch { return BadRequest(new { message = "Stored secret is corrupt. Contact support." }); }
+
+        var totp = new Totp(Base32Encoding.ToBytes(secret));
+        if (!totp.VerifyTotp(request.Code.Replace(" ", ""), out _, new VerificationWindow(previous: 1, future: 1)))
+        {
+            return BadRequest(new { message = "Invalid authentication code." });
+        }
+
+        var user = await _socialUserRepository.GetByIdAsync(userId.Value);
+        if (user == null || user.IsDeleted)
+        {
+            return Unauthorized(new { message = "Account not found." });
+        }
+
+        var token = _jwtGenerator.GenerateUserToken(user);
+        SetAuthCookie(token);
+        await RecordSessionAsync(userId.Value);
+
+        return Ok(new
+        {
+            userId = user.Id,
+            email = user.Email,
+            displayName = user.DisplayName,
+            message = "Login successful"
+        });
+    }
+
+    public record TwoFactorLoginRequest(string PendingToken, string Code);
 
     /// <summary>
     /// Records an active session row for the Settings > Security sessions list.
@@ -302,6 +372,20 @@ public class SocialAuthController : ControllerBase
 
         if (!string.IsNullOrEmpty(result.Token))
         {
+            // 2FA gate: if the user has TOTP enabled, don't issue a session yet —
+            // return a short-lived pending token for the frontend to complete
+            // the second factor via POST /api/v1/auth/2fa/verify-login.
+            if (result.UserId.HasValue && await IsTwoFactorEnabledAsync(result.UserId.Value))
+            {
+                return Ok(new
+                {
+                    requiresTwoFactor = true,
+                    pendingToken = _jwtGenerator.GenerateTwoFactorPendingToken(result.UserId.Value),
+                    email = googleUser.Email,
+                    displayName = googleUser.Name
+                });
+            }
+
             SetAuthCookie(result.Token);
             if (result.UserId.HasValue) await RecordSessionAsync(result.UserId.Value);
         }
@@ -442,6 +526,17 @@ public class SocialAuthController : ControllerBase
 
         if (!string.IsNullOrEmpty(result.Token))
         {
+            if (result.UserId.HasValue && await IsTwoFactorEnabledAsync(result.UserId.Value))
+            {
+                return Ok(new
+                {
+                    requiresTwoFactor = true,
+                    pendingToken = _jwtGenerator.GenerateTwoFactorPendingToken(result.UserId.Value),
+                    email = primaryEmail,
+                    displayName = githubUser.Name ?? githubUser.Login
+                });
+            }
+
             SetAuthCookie(result.Token);
             if (result.UserId.HasValue) await RecordSessionAsync(result.UserId.Value);
         }

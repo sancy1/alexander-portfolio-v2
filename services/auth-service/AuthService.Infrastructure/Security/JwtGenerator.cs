@@ -143,6 +143,73 @@ public class JwtGenerator : IJwtGenerator
         }
     }
 
+    public string GenerateTwoFactorPendingToken(Guid userId)
+    {
+        var claims = new List<Claim>
+        {
+            new Claim(JwtRegisteredClaimNames.Sub, userId.ToString()),
+            new Claim(JwtRegisteredClaimNames.Jti, Guid.NewGuid().ToString()),
+            new Claim("purpose", "2fa_pending")
+        };
+
+        var credentials = GetCredentials();
+
+        var token = new JwtSecurityToken(
+            issuer: _jwtSettings.Issuer,
+            audience: _jwtSettings.Audience,
+            claims: claims,
+            expires: DateTime.UtcNow.AddMinutes(5),
+            signingCredentials: credentials
+        );
+
+        return new JwtSecurityTokenHandler().WriteToken(token);
+    }
+
+    public Guid? ValidateTwoFactorPendingToken(string token)
+    {
+        if (string.IsNullOrWhiteSpace(token))
+        {
+            return null;
+        }
+
+        try
+        {
+            var handler = new JwtSecurityTokenHandler();
+
+            var validationParameters = new TokenValidationParameters
+            {
+                ValidateIssuerSigningKey = true,
+                IssuerSigningKeys = BuildValidationKeys(),
+                ValidateIssuer = true,
+                ValidIssuer = _jwtSettings.Issuer,
+                ValidateAudience = true,
+                ValidAudience = _jwtSettings.Audience,
+                ValidateLifetime = true,
+                ClockSkew = TimeSpan.Zero
+            };
+
+            var principal = handler.ValidateToken(token, validationParameters, out var validatedToken);
+
+            var purpose = principal.FindFirst("purpose")?.Value;
+            if (purpose != "2fa_pending")
+            {
+                return null;
+            }
+
+            var sub = principal.FindFirst(JwtRegisteredClaimNames.Sub)?.Value;
+            if (string.IsNullOrEmpty(sub) || !Guid.TryParse(sub, out var userId))
+            {
+                return null;
+            }
+
+            return userId;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
     /// <summary>RS256 public key + HS256 symmetric key; HS256 omitted when JWT_ALLOW_HS256=false.</summary>
     private SecurityKey[] BuildValidationKeys()
     {

@@ -12,4 +12,6 @@ public interface IJwtGenerator
     string GenerateUserToken(SocialUser user);
     string GenerateRegistrationToken(Guid userId);
     Guid? ValidateRegistrationToken(string token);
+    string GenerateTwoFactorPendingToken(Guid userId);
+    Guid? ValidateTwoFactorPendingToken(string token);
 }

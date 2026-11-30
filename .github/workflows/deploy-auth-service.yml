@@ -74,7 +74,7 @@
 #           dotnet test AuthService.sln --configuration Release --no-build
       
 #       - name: Log in to Container Registry
-#         uses: docker/login-action@v3
+#         uses: docker/login-action@v4
 #         with:
 #           registry: ${{ env.REGISTRY }}
 #           username: ${{ github.repository_owner }}
@@ -209,7 +209,7 @@
 #           dotnet test AuthService.sln --configuration Release --no-build
       
 #       - name: Log in to Container Registry
-#         uses: docker/login-action@v3
+#         uses: docker/login-action@v4
 #         with:
 #           registry: ${{ env.REGISTRY }}
 #           username: ${{ github.repository_owner }}
@@ -340,7 +340,7 @@ jobs:
           dotnet test AuthService.sln --configuration Release --no-build
       
       - name: Log in to Container Registry
-        uses: docker/login-action@v3
+        uses: docker/login-action@v4
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.repository_owner }}

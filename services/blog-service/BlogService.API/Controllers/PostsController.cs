@@ -462,6 +462,55 @@ public sealed class PostsController : ControllerBase
         });
     }
 
+    /// <summary>
+    /// RSS 2.0 feed of an author's published posts.
+    /// GET /api/v1/blog/feed/{username} — anonymous, for feed readers / integrations.
+    /// </summary>
+    [HttpGet("/api/v1/blog/feed/{username}")]
+    [AllowAnonymous]
+    [Produces("application/rss+xml")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> AuthorFeed(string username, CancellationToken ct = default)
+    {
+        var (member, items, _) = await _posts.ListByAuthorUsernameAsync(username, 1, 50, ct);
+        if (member is null) return NotFound();
+
+        var baseUrl = (Environment.GetEnvironmentVariable("PUBLIC_BASE_URL")
+                       ?? $"{Request.Scheme}://{Request.Host}").TrimEnd('/');
+        var siteUrl = $"{baseUrl}/u/{member.Username}";
+        var feedUrl = $"{baseUrl}/api/v1/blog/feed/{member.Username}";
+
+        var sb = new System.Text.StringBuilder();
+        sb.Append("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
+        sb.Append("<rss version=\"2.0\" xmlns:atom=\"http://www.w3.org/2005/Atom\" xmlns:content=\"http://purl.org/rss/1.0/modules/content/\">\n");
+        sb.Append("<channel>\n");
+        sb.Append($"<title>{System.Security.SecurityElement.Escape(member.DisplayName ?? member.Username ?? username)}</title>\n");
+        sb.Append($"<link>{System.Security.SecurityElement.Escape(siteUrl)}</link>\n");
+        sb.Append($"<description>{System.Security.SecurityElement.Escape(member.Bio ?? $"Posts by {member.DisplayName ?? member.Username}")}</description>\n");
+        sb.Append($"<language>en-us</language>\n");
+        sb.Append($"<lastBuildDate>{DateTime.UtcNow:R}</lastBuildDate>\n");
+        sb.Append($"<atom:link href=\"{System.Security.SecurityElement.Escape(feedUrl)}\" rel=\"self\" type=\"application/rss+xml\"/>\n");
+
+        foreach (var p in items.Where(p => p.PublishedAt.HasValue).OrderByDescending(p => p.PublishedAt))
+        {
+            var postUrl = $"{baseUrl}/blog/{p.Slug}";
+            sb.Append("<item>\n");
+            sb.Append($"<title>{System.Security.SecurityElement.Escape(p.Title)}</title>\n");
+            sb.Append($"<link>{System.Security.SecurityElement.Escape(postUrl)}</link>\n");
+            sb.Append($"<guid isPermaLink=\"true\">{System.Security.SecurityElement.Escape(postUrl)}</guid>\n");
+            sb.Append($"<pubDate>{p.PublishedAt!.Value:R}</pubDate>\n");
+            if (!string.IsNullOrEmpty(p.Excerpt))
+                sb.Append($"<description>{System.Security.SecurityElement.Escape(p.Excerpt)}</description>\n");
+            if (!string.IsNullOrEmpty(p.BodyHtml))
+                sb.Append($"<content:encoded><![CDATA[{p.BodyHtml}]]></content:encoded>\n");
+            sb.Append("</item>\n");
+        }
+
+        sb.Append("</channel>\n</rss>");
+        return Content(sb.ToString(), "application/rss+xml; charset=utf-8");
+    }
+
     /// <summary>List the caller's own posts (all statuses, non-deleted).</summary>
     [HttpGet("mine")]
     [ProducesResponseType(typeof(IEnumerable<PostResponse>), StatusCodes.Status200OK)]

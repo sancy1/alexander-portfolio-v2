@@ -1,5 +1,5 @@
 # Activity Service — .NET 10
-FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
+FROM mcr.microsoft.com/dotnet/sdk:10.0@sha256:8c6edfb26c85153f236d26efebd9ad349aec403583f343f201ee67838b23658d AS build
 WORKDIR /src
 
 COPY ActivityService.slnx ./
@@ -13,7 +13,7 @@ RUN dotnet restore ActivityService.API/ActivityService.API.csproj
 COPY . .
 RUN dotnet publish ActivityService.API/ActivityService.API.csproj -c Release -o /app/publish --no-restore
 
-FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS runtime
+FROM mcr.microsoft.com/dotnet/aspnet:10.0@sha256:aac50ceef10391e78a899e3d2ccd00bbafa2dcb56ccf4586cbccf00edb84fc21 AS runtime
 WORKDIR /app
 COPY --from=build /app/publish .
 USER $APP_UID

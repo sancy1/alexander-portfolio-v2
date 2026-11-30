@@ -120,33 +120,45 @@ if (allowHs256)
 {
     signingKeys.Add(new SymmetricSecurityKey(Encoding.UTF8.GetBytes(jwtKey)));
 }
-if (!string.IsNullOrWhiteSpace(jwksUrl))
+
+// JWKS fetch — HTTPS only, no redirects. Reused for startup load and kid-refresh.
+async Task<List<Microsoft.IdentityModel.Tokens.SecurityKey>> FetchJwksKeysAsync()
+{
+    var keys = new List<Microsoft.IdentityModel.Tokens.SecurityKey>();
+    using var http = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false })
+    {
+        Timeout = TimeSpan.FromSeconds(10)
+    };
+    var jwksJson = await http.GetStringAsync(jwksUrl);
+    using var doc = System.Text.Json.JsonDocument.Parse(jwksJson);
+    foreach (var k in doc.RootElement.GetProperty("keys").EnumerateArray())
+    {
+        if (k.GetProperty("kty").GetString() != "RSA") continue;
+        var n = Base64UrlEncoder.DecodeBytes(k.GetProperty("n").GetString()!);
+        var e = Base64UrlEncoder.DecodeBytes(k.GetProperty("e").GetString()!);
+        var rsa = RSA.Create();
+        rsa.ImportParameters(new RSAParameters { Modulus = n, Exponent = e });
+        keys.Insert(0, new RsaSecurityKey(rsa)
+        {
+            KeyId = k.TryGetProperty("kid", out var kid) ? kid.GetString() : null,
+        });
+    }
+    return keys;
+}
+
+var jwksEnabled = !string.IsNullOrWhiteSpace(jwksUrl);
+var lastJwksRefresh = DateTime.MinValue;
+if (jwksEnabled)
 {
     // F-04: JWKS must be HTTPS and must not follow redirects (prevents downgrade/MITM).
-    if (!jwksUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+    if (!jwksUrl!.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
     {
         throw new InvalidOperationException("JWKS_URL must use HTTPS.");
     }
     try
     {
-        using var http = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false })
-        {
-            Timeout = TimeSpan.FromSeconds(10)
-        };
-        var jwksJson = await http.GetStringAsync(jwksUrl);
-        using var doc = System.Text.Json.JsonDocument.Parse(jwksJson);
-        foreach (var k in doc.RootElement.GetProperty("keys").EnumerateArray())
-        {
-            if (k.GetProperty("kty").GetString() != "RSA") continue;
-            var n = Base64UrlEncoder.DecodeBytes(k.GetProperty("n").GetString()!);
-            var e = Base64UrlEncoder.DecodeBytes(k.GetProperty("e").GetString()!);
-            var rsa = RSA.Create();
-            rsa.ImportParameters(new RSAParameters { Modulus = n, Exponent = e });
-            signingKeys.Insert(0, new RsaSecurityKey(rsa)
-            {
-                KeyId = k.TryGetProperty("kid", out var kid) ? kid.GetString() : null,
-            });
-        }
+        signingKeys.InsertRange(0, await FetchJwksKeysAsync());
+        lastJwksRefresh = DateTime.UtcNow;
     }
     catch (Exception ex)
     {
@@ -167,6 +179,38 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
             ValidAudience = jwtAudience,
             IssuerSigningKeys = signingKeys,
             ClockSkew = TimeSpan.Zero
+        };
+
+        // kid-based refresh: on signature failure (unknown kid after rotation),
+        // refetch JWKS once (30s cooldown) so the NEXT request succeeds.
+        options.Events = new JwtBearerEvents
+        {
+            OnAuthenticationFailed = async ctx =>
+            {
+                if (!jwksEnabled
+                    || ctx.Exception is not Microsoft.IdentityModel.Tokens.SecurityTokenInvalidSignatureException
+                    || (DateTime.UtcNow - lastJwksRefresh) < TimeSpan.FromSeconds(30))
+                {
+                    return;
+                }
+                try
+                {
+                    var fresh = await FetchJwksKeysAsync();
+                    if (fresh.Count > 0)
+                    {
+                        // Swap in a NEW list — never mutate the list being validated.
+                        var updated = new List<Microsoft.IdentityModel.Tokens.SecurityKey>(fresh);
+                        if (allowHs256) updated.Add(new SymmetricSecurityKey(Encoding.UTF8.GetBytes(jwtKey)));
+                        options.TokenValidationParameters.IssuerSigningKeys = updated;
+                        lastJwksRefresh = DateTime.UtcNow;
+                        Console.WriteLine($"JWKS refreshed ({fresh.Count} keys) after unknown-kid failure.");
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine($"JWKS refresh failed: {ex.Message}");
+                }
+            }
         };
     });
 
@@ -322,6 +366,10 @@ builder.Services.AddHostedService(sp => new SourceOutboxPollerJob(
     sp.GetRequiredService<IHttpClientFactory>(),
     sp.GetRequiredService<IConfiguration>(),
     sp.GetRequiredService<ILogger<SourceOutboxPollerJob>>()));
+
+builder.Services.AddHostedService(sp => new ActivityRetentionJob(
+    sp.GetRequiredService<IServiceScopeFactory>(),
+    sp.GetRequiredService<ILogger<ActivityRetentionJob>>()));
 
 builder.Services.AddHostedService(sp => new SourceOutboxPollerJob(
     new SourceOutboxPollerJobOptions

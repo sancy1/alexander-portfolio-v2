@@ -122,10 +122,14 @@ var jwtIssuer = Environment.GetEnvironmentVariable("JWT_ISSUER") ?? builder.Conf
 var jwtAudience = Environment.GetEnvironmentVariable("JWT_AUDIENCE") ?? builder.Configuration["Jwt:Audience"] ?? "portfolio-api";
 
 // Asymmetric JWT via JWKS (RS256/ES256) with HS256 fallback.
-var allowHs256 = !string.Equals(
-    Environment.GetEnvironmentVariable("JWT_ALLOW_HS256") ?? builder.Configuration["Jwt:AllowHs256"],
-    "false", StringComparison.OrdinalIgnoreCase);
+// HS256 is OFF by default when JWKS is configured — the symmetric secret should
+// only be a dev fallback, never an alternate signing path in production (F-05).
+// Set JWT_ALLOW_HS256=true explicitly to re-enable.
 var jwksUrl = Environment.GetEnvironmentVariable("JWKS_URL") ?? builder.Configuration["Jwt:JwksUrl"];
+var hs256Flag = Environment.GetEnvironmentVariable("JWT_ALLOW_HS256") ?? builder.Configuration["Jwt:AllowHs256"];
+var allowHs256 = hs256Flag is not null
+    ? string.Equals(hs256Flag, "true", StringComparison.OrdinalIgnoreCase)
+    : string.IsNullOrWhiteSpace(jwksUrl);
 var signingKeys = new List<Microsoft.IdentityModel.Tokens.SecurityKey>();
 if (allowHs256)
 {
@@ -482,11 +486,21 @@ app.UseApiPilotCorrelation();
 app.UseApiPilotExceptions();
 app.UseMiddleware<RecordService.API.Middleware.SecurityHeadersMiddleware>();
 
-app.UseForwardedHeaders(new ForwardedHeadersOptions
+var forwardedHeaders = new ForwardedHeadersOptions
 {
     ForwardedHeaders = Microsoft.AspNetCore.HttpOverrides.ForwardedHeaders.XForwardedFor |
-                       Microsoft.AspNetCore.HttpOverrides.ForwardedHeaders.XForwardedProto
-});
+                       Microsoft.AspNetCore.HttpOverrides.ForwardedHeaders.XForwardedProto,
+    // Only trust a single proxy hop; set FORWARDED_HEADERS_KNOWN_PROXIES to the
+    // platform proxy IPs/CIDRs in production so client-supplied XFF is ignored (F-03).
+    ForwardLimit = 1,
+};
+foreach (var proxy in (Environment.GetEnvironmentVariable("FORWARDED_HEADERS_KNOWN_PROXIES") ?? string.Empty)
+    .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+{
+    if (System.Net.IPAddress.TryParse(proxy, out var ip))
+        forwardedHeaders.KnownProxies.Add(ip);
+}
+app.UseForwardedHeaders(forwardedHeaders);
 
 app.UseRouting();
 if (!isDevelopment)

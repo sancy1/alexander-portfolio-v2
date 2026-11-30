@@ -26,6 +26,8 @@ public sealed class MediaService
     {
         if (!ImageKitService.IsAllowedContentType(contentType)) return (null, "unsupported_type");
         if (length <= 0 || length > ImageKitService.MaxFileSizeBytes) return (null, "file_too_large");
+        if (!await _db.RecordMembers.AnyAsync(m => m.Id == ownerId && m.Status == "active", ct))
+            return (null, "account_inactive");
 
         // Buffer + magic-byte sniff (S36): declared content-type must match
         // the actual file signature — blocks polyglot/mislabeled uploads.
@@ -73,6 +75,8 @@ public sealed class MediaService
         var asset = await _db.MediaAssets
             .FirstOrDefaultAsync(m => m.Id == assetId && m.OwnerId == ownerId && m.DeletedAt == null, ct);
         if (asset is null) return false;
+        if (!await _db.RecordMembers.AnyAsync(m => m.Id == ownerId && m.Status == "active", ct))
+            return false;
 
         asset.DeletedAt = DateTime.UtcNow;
         asset.IsActive = false;

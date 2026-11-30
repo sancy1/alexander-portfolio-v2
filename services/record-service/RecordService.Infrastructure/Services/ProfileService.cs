@@ -99,13 +99,37 @@ public sealed class ProfileService
     public async Task<(RecordMember? Member, string? Error)> UpdateProfileAsync(
         Guid memberId, ProfileUpdate update, CancellationToken ct = default)
     {
+        var res = await UpdateProfileCoreAsync(memberId, update, ct);
+        if (res.Member is null) return (null, res.Error);
+
+        await _db.Database.ExecuteInResilientTransactionAsync(async () =>
+        {
+            await _db.SaveChangesAsync(ct);
+        }, ct);
+
+        if (res.OldUsername is not null) await InvalidateAsync(res.OldUsername, ct);
+        if (!string.Equals(res.OldUsername, res.Member.NormalizedUsername, StringComparison.Ordinal))
+            await InvalidateAsync(res.Member.NormalizedUsername, ct);
+
+        _logger.LogInformation("Profile updated for member {MemberId}", memberId);
+        return (res.Member, null);
+    }
+
+    /// <summary>
+    /// Transactional core: validates, mutates the tracked member and stages the
+    /// outbox event — but does NOT save. Caller owns the transaction/SaveChanges.
+    /// Used by Studio full-publish to keep profile + sections atomic (F-09).
+    /// </summary>
+    internal async Task<ProfileUpdateResult> UpdateProfileCoreAsync(
+        Guid memberId, ProfileUpdate update, CancellationToken ct = default)
+    {
         var member = await _db.RecordMembers
             .FirstOrDefaultAsync(m => m.Id == memberId, ct);
-        if (member is null) return (null, "not_found");
-        if (member.Status != "active") return (null, "account_inactive");
+        if (member is null) return new ProfileUpdateResult(null, "not_found", null);
+        if (member.Status != "active") return new ProfileUpdateResult(null, "account_inactive", null);
 
         var error = Validate(update);
-        if (error is not null) return (null, error);
+        if (error is not null) return new ProfileUpdateResult(null, error, null);
 
         var oldUsername = member.NormalizedUsername;
 
@@ -113,12 +137,12 @@ public sealed class ProfileService
         if (update.Username is not null)
         {
             var normalized = update.Username.Trim().ToLowerInvariant();
-            if (!UsernamePattern.IsMatch(normalized)) return (null, "invalid_username");
+            if (!UsernamePattern.IsMatch(normalized)) return new ProfileUpdateResult(null, "invalid_username", null);
             if (!string.Equals(normalized, member.NormalizedUsername, StringComparison.Ordinal))
             {
                 var taken = await _db.RecordMembers.AnyAsync(m =>
                     m.NormalizedUsername == normalized && m.Id != memberId, ct);
-                if (taken) return (null, "username_taken");
+                if (taken) return new ProfileUpdateResult(null, "username_taken", null);
                 member.Username = normalized;
                 member.NormalizedUsername = normalized;
             }
@@ -135,55 +159,45 @@ public sealed class ProfileService
         if (update.Website is not null)
         {
             var site = update.Website.Trim();
-            if (site.Length > 0 && !site.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
-                && !site.StartsWith("http://", StringComparison.OrdinalIgnoreCase))
-                return (null, "invalid_website");
+            if (site.Length > 0 && !site.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+                return new ProfileUpdateResult(null, "invalid_website", null);
             member.Website = Truncate(site, 300);
         }
         if (update.SocialLinks is not null)
         {
-            if (update.SocialLinks.Length > 4000) return (null, "social_links_too_large");
+            if (update.SocialLinks.Length > 4000) return new ProfileUpdateResult(null, "social_links_too_large", null);
             var normalized = NormalizeSocialLinks(update.SocialLinks);
-            if (normalized is null) return (null, "invalid_social_links");
+            if (normalized is null) return new ProfileUpdateResult(null, "invalid_social_links", null);
             member.SocialLinks = normalized;
         }
         if (update.ContactEmail is not null)
         {
             var email = update.ContactEmail.Trim();
-            if (email.Length > 0 && !email.Contains('@')) return (null, "invalid_contact_email");
+            if (email.Length > 0 && !email.Contains('@')) return new ProfileUpdateResult(null, "invalid_contact_email", null);
             member.ContactEmail = Truncate(email, 200);
         }
         if (update.IsAvailable is not null) member.IsAvailable = update.IsAvailable.Value;
 
         member.UpdatedAt = DateTime.UtcNow;
 
-        await _db.Database.ExecuteInResilientTransactionAsync(async () =>
-        {
-            await _outbox.EmitAsync(
-                memberId, "user", "record.profile.updated", "record.profile.updated",
-                new
+        await _outbox.EmitAsync(
+            memberId, "user", "record.profile.updated", "record.profile.updated",
+            new
+            {
+                memberId,
+                username = member.Username,
+                previousUsername = oldUsername == member.NormalizedUsername ? null : oldUsername,
+                fields = new
                 {
-                    memberId,
-                    username = member.Username,
-                    previousUsername = oldUsername == member.NormalizedUsername ? null : oldUsername,
-                    fields = new
-                    {
-                        displayName = member.DisplayName,
-                        headline = member.Headline,
-                        contactEmail = member.ContactEmail,
-                        isAvailable = member.IsAvailable,
-                    },
+                    displayName = member.DisplayName,
+                    headline = member.Headline,
+                    contactEmail = member.ContactEmail,
+                    isAvailable = member.IsAvailable,
                 },
-                ct: ct);
-            await _db.SaveChangesAsync(ct);
-        }, ct);
+            },
+            ct: ct);
 
-        await InvalidateAsync(oldUsername, ct);
-        if (!string.Equals(oldUsername, member.NormalizedUsername, StringComparison.Ordinal))
-            await InvalidateAsync(member.NormalizedUsername, ct);
-
-        _logger.LogInformation("Profile updated for member {MemberId}", memberId);
-        return (member, null);
+        return new ProfileUpdateResult(member, null, oldUsername);
     }
 
     private static string? Validate(ProfileUpdate u)
@@ -296,6 +310,9 @@ public sealed record ProfileStats(
     int Awards,
     int Experience,
     DateTime MemberSince);
+
+/// <summary>Result of the profile-update core (no save performed).</summary>
+internal sealed record ProfileUpdateResult(RecordMember? Member, string? Error, string? OldUsername);
 
 /// <summary>
 /// Owner profile patch — every field optional; null means "leave unchanged".

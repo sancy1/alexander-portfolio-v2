@@ -101,6 +101,14 @@ public sealed class RedisRateLimiter : IRateLimiter
                 queue.Dequeue();
             }
 
+            // Evict fully-expired buckets so the map cannot grow unboundedly (F-07).
+            if (queue.Count == 0)
+            {
+                _memory.TryRemove(dictKey, out _);
+                queue = new Queue<DateTime>();
+                _memory[dictKey] = queue;
+            }
+
             if (queue.Count >= maxRequests)
             {
                 return false;

@@ -62,10 +62,7 @@ public sealed class ImageKitService
         form.Add(fileContent, "file", fileName);
         form.Add(new StringContent(_folder), "folder");
         form.Add(new StringContent("true"), "useUniqueFileName");
-        if (!string.IsNullOrWhiteSpace(altText))
-        {
-            form.Add(new StringContent(altText), "tags");
-        }
+        // altText is persisted on MediaAsset; ImageKit has no alt field — do not misuse tags.
 
         try
         {

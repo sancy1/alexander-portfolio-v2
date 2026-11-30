@@ -30,6 +30,7 @@ public sealed partial class EntryService
     private const int DescriptionMax = 3000;
     private const int TagsMax = 500;
     private const int UrlMax = 1000;
+    private const int ExtraMaxBytes = 64 * 1024;
 
     private static readonly Regex HttpsUrl = new(@"^https://", RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
@@ -69,6 +70,8 @@ public sealed partial class EntryService
             _logger.LogWarning("Entry create rejected for member {MemberId}: {Error}", memberId, error);
             return null;
         }
+        if (!IsValidExtra(extraJson)) return null;
+        if (!await IsActiveMemberAsync(memberId, ct)) return null;
 
         var count = await _db.PortfolioEntries.CountAsync(
             e => e.MemberId == memberId && e.Section == section, ct);
@@ -122,6 +125,8 @@ public sealed partial class EntryService
             _logger.LogWarning("Entry update rejected for {EntryId}: {Error}", entryId, error);
             return null;
         }
+        if (extraJson is not null && !IsValidExtra(extraJson)) return null;
+        if (!await IsActiveMemberAsync(memberId, ct)) return null;
 
         entry.Title = newTitle;
         entry.Subtitle = newSubtitle;
@@ -149,6 +154,7 @@ public sealed partial class EntryService
         var entry = await _db.PortfolioEntries.FirstOrDefaultAsync(
             e => e.Id == entryId && e.MemberId == memberId, ct);
         if (entry is null) return false;
+        if (!await IsActiveMemberAsync(memberId, ct)) return false;
 
         await _db.Database.ExecuteInResilientTransactionAsync(async () =>
         {
@@ -166,6 +172,7 @@ public sealed partial class EntryService
     public async Task<bool> ReorderAsync(Guid memberId, string section, IReadOnlyList<Guid> orderedIds, CancellationToken ct = default)
     {
         if (!Sections.Contains(section) || orderedIds.Count > MaxEntriesPerSection) return false;
+        if (!await IsActiveMemberAsync(memberId, ct)) return false;
 
         var entries = await _db.PortfolioEntries
             .Where(e => e.MemberId == memberId && e.Section == section)
@@ -193,67 +200,125 @@ public sealed partial class EntryService
     public async Task<bool> ReplaceSectionAsync(
         Guid memberId, string section, IReadOnlyList<EntryDraft> drafts, CancellationToken ct = default)
     {
-        if (!Sections.Contains(section) || drafts.Count > MaxEntriesPerSection) return false;
-        foreach (var d in drafts)
+        if (!await CanWriteSectionAsync(memberId, section, drafts, ct)) return false;
+
+        await _db.Database.ExecuteInResilientTransactionAsync(async () =>
         {
-            if (!Validate(section, d.Title, d.Subtitle, d.Description, d.Tags, d.Url, out _)) return false;
+            await ReplaceSectionCoreAsync(memberId, section, drafts, ct);
+        }, ct);
+
+        return true;
+    }
+
+    /// <summary>
+    /// Replace multiple sections inside ONE transaction (Studio full publish).
+    /// All-or-nothing: any invalid section rolls back every replacement.
+    /// </summary>
+    public async Task<bool> ReplaceSectionsAsync(
+        Guid memberId, IReadOnlyDictionary<string, List<EntryDraft>> sections, CancellationToken ct = default)
+    {
+        if (sections.Count == 0) return true;
+        foreach (var (section, drafts) in sections)
+        {
+            if (!await CanWriteSectionAsync(memberId, section, drafts, ct)) return false;
         }
 
         await _db.Database.ExecuteInResilientTransactionAsync(async () =>
         {
-            var existing = await _db.PortfolioEntries
-                .Where(e => e.MemberId == memberId && e.Section == section)
-                .ToListAsync(ct);
-            _db.PortfolioEntries.RemoveRange(existing);
-
-            // R2 mitigation: reuse slugs by title match so detail-page links and
-            // verification rows survive Studio regeneration.
-            var slugByTitle = existing
-                .Where(e => e.Slug is not null)
-                .GroupBy(e => e.Title.Trim(), StringComparer.OrdinalIgnoreCase)
-                .ToDictionary(g => g.Key, g => g.First().Slug!, StringComparer.OrdinalIgnoreCase);
-            var usedSlugs = (await _db.PortfolioEntries
-                    .Where(e => e.MemberId == memberId && e.Slug != null && e.Section != section)
-                    .Select(e => e.Slug!)
-                    .ToListAsync(ct))
-                .ToHashSet(StringComparer.Ordinal);
-            // Slugs of the section being replaced are freed; reused ones are
-            // re-added below as they are assigned.
-            foreach (var old in existing.Where(e => e.Slug is not null))
-                usedSlugs.Remove(old.Slug!);
-
-            var now = DateTime.UtcNow;
-            var order = 0;
-            foreach (var d in drafts)
+            foreach (var (section, drafts) in sections)
             {
-                var slug = slugByTitle.TryGetValue(d.Title.Trim(), out var reused) && !usedSlugs.Contains(reused)
-                    ? reused
-                    : await GenerateUniqueSlugAsync(memberId, d.Title, usedSlugs, ct);
-                usedSlugs.Add(slug);
-
-                _db.PortfolioEntries.Add(new PortfolioEntry
-                {
-                    MemberId = memberId,
-                    Section = section,
-                    SortOrder = order++,
-                    Title = d.Title.Trim(),
-                    Subtitle = d.Subtitle?.Trim(),
-                    Description = d.Description,
-                    Tags = d.Tags?.Trim(),
-                    Url = NormalizeUrl(d.Url),
-                    Slug = slug,
-                    Extra = d.ExtraJson,
-                    CreatedAt = now
-                });
+                await ReplaceSectionCoreAsync(memberId, section, drafts, ct);
             }
-
-            await _outbox.EmitAsync(
-                memberId, "user", "record.section.replaced", "record.section.replaced",
-                new { memberId, section, count = drafts.Count }, ct: ct);
-            await _db.SaveChangesAsync(ct);
         }, ct);
 
         return true;
+    }
+
+    /// <summary>
+    /// Transactional core for section replacement — performs the delete+insert+outbox
+    /// and SaveChanges. Caller must supply the ambient transaction (or accept that
+    /// this method opens none of its own; safe to call inside ExecuteInResilientTransactionAsync).
+    /// </summary>
+    internal async Task ReplaceSectionCoreAsync(
+        Guid memberId, string section, IReadOnlyList<EntryDraft> drafts, CancellationToken ct)
+    {
+        var existing = await _db.PortfolioEntries
+            .Where(e => e.MemberId == memberId && e.Section == section)
+            .ToListAsync(ct);
+        _db.PortfolioEntries.RemoveRange(existing);
+
+        // R2 mitigation: reuse slugs by title match so detail-page links and
+        // verification rows survive Studio regeneration.
+        var slugByTitle = existing
+            .Where(e => e.Slug is not null)
+            .GroupBy(e => e.Title.Trim(), StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.First().Slug!, StringComparer.OrdinalIgnoreCase);
+        var usedSlugs = (await _db.PortfolioEntries
+                .Where(e => e.MemberId == memberId && e.Slug != null && e.Section != section)
+                .Select(e => e.Slug!)
+                .ToListAsync(ct))
+            .ToHashSet(StringComparer.Ordinal);
+        // Slugs of the section being replaced are freed; reused ones are
+        // re-added below as they are assigned.
+        foreach (var old in existing.Where(e => e.Slug is not null))
+            usedSlugs.Remove(old.Slug!);
+
+        var now = DateTime.UtcNow;
+        var order = 0;
+        foreach (var d in drafts)
+        {
+            var slug = slugByTitle.TryGetValue(d.Title.Trim(), out var reused) && !usedSlugs.Contains(reused)
+                ? reused
+                : await GenerateUniqueSlugAsync(memberId, d.Title, usedSlugs, ct);
+            usedSlugs.Add(slug);
+
+            _db.PortfolioEntries.Add(new PortfolioEntry
+            {
+                MemberId = memberId,
+                Section = section,
+                SortOrder = order++,
+                Title = d.Title.Trim(),
+                Subtitle = d.Subtitle?.Trim(),
+                Description = d.Description,
+                Tags = d.Tags?.Trim(),
+                Url = NormalizeUrl(d.Url),
+                Slug = slug,
+                Extra = d.ExtraJson,
+                CreatedAt = now
+            });
+        }
+
+        await _outbox.EmitAsync(
+            memberId, "user", "record.section.replaced", "record.section.replaced",
+            new { memberId, section, count = drafts.Count }, ct: ct);
+        await _db.SaveChangesAsync(ct);
+    }
+
+    /// <summary>Shared pre-flight checks for section writes: active member + valid drafts.</summary>
+    internal async Task<bool> CanWriteSectionAsync(
+        Guid memberId, string section, IReadOnlyList<EntryDraft> drafts, CancellationToken ct)
+    {
+        if (!Sections.Contains(section) || drafts.Count > MaxEntriesPerSection) return false;
+        if (!await IsActiveMemberAsync(memberId, ct)) return false;
+        foreach (var d in drafts)
+        {
+            if (!Validate(section, d.Title, d.Subtitle, d.Description, d.Tags, d.Url, out _)) return false;
+            if (!IsValidExtra(d.ExtraJson)) return false;
+        }
+        return true;
+    }
+
+    /// <summary>Suspended/deleted members must not mutate public content (F-04).</summary>
+    private async Task<bool> IsActiveMemberAsync(Guid memberId, CancellationToken ct)
+        => await _db.RecordMembers.AnyAsync(m => m.Id == memberId && m.Status == "active", ct);
+
+    /// <summary>extra must be valid JSON and bounded (F-06) — stored verbatim in jsonb.</summary>
+    private static bool IsValidExtra(string? extraJson)
+    {
+        if (extraJson is null) return true;
+        if (System.Text.Encoding.UTF8.GetByteCount(extraJson) > ExtraMaxBytes) return false;
+        try { using var _ = JsonDocument.Parse(extraJson); return true; }
+        catch (JsonException) { return false; }
     }
 
     /// <summary>Draft for bulk section writes.</summary>

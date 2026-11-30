@@ -348,6 +348,7 @@ public class AppDbContext : DbContext
             entity.Property(e => e.Username).HasMaxLength(200);
             entity.Property(e => e.AvatarUrl).HasMaxLength(500);
             entity.Property(e => e.AccessTokenEncrypted).HasMaxLength(2000);
+            entity.Property(e => e.RefreshTokenEncrypted).HasMaxLength(2000);
             entity.Property(e => e.Scopes).HasMaxLength(500);
             entity.Property(e => e.Status).HasMaxLength(20);
             entity.HasIndex(e => new { e.UserId, e.Provider })

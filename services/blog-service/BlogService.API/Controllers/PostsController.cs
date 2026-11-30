@@ -503,7 +503,11 @@ public sealed class PostsController : ControllerBase
             if (!string.IsNullOrEmpty(p.Excerpt))
                 sb.Append($"<description>{System.Security.SecurityElement.Escape(p.Excerpt)}</description>\n");
             if (!string.IsNullOrEmpty(p.BodyHtml))
-                sb.Append($"<content:encoded><![CDATA[{p.BodyHtml}]]></content:encoded>\n");
+            {
+                // Prevent CDATA breakout: "]]>" would close the section early
+                var safeBody = p.BodyHtml.Replace("]]>", "]]]]><![CDATA[>");
+                sb.Append($"<content:encoded><![CDATA[{safeBody}]]></content:encoded>\n");
+            }
             sb.Append("</item>\n");
         }
 

@@ -45,6 +45,29 @@ public class TokenBlacklistService : ITokenBlacklistService
         }
     }
 
+    public async Task BlacklistJtiAsync(string jti, TimeSpan? ttl = null)
+    {
+        try
+        {
+            var key = $"blacklist:jti:{jti}";
+            await _redisCacheService.SetAsync(key, "revoked", ttl ?? _blacklistDuration);
+            _logger.LogInformation("Token jti {Jti} blacklisted", jti);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to blacklist jti {Jti}", jti);
+        }
+    }
+
+    public async Task<bool> IsJtiBlacklistedAsync(string jti)
+    {
+        // Exceptions propagate to the caller (JwtBlacklistMiddleware), which
+        // decides fail-open vs fail-closed based on endpoint sensitivity.
+        var key = $"blacklist:jti:{jti}";
+        var result = await _redisCacheService.GetStrictAsync<string>(key);
+        return result != null;
+    }
+
     private static string UserRevocationKey(Guid userId) => $"user:tokensrevoked:{userId}";
 
     public async Task RevokeUserTokensAsync(Guid userId)

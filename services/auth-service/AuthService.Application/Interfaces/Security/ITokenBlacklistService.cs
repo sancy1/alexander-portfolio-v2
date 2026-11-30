@@ -7,6 +7,13 @@ public interface ITokenBlacklistService
     Task<bool> IsTokenBlacklistedAsync(string token);
 
     /// <summary>
+    /// Blacklists a single token by its JWT ID (jti) claim — used for
+    /// per-session revocation without storing the raw token.
+    /// </summary>
+    Task BlacklistJtiAsync(string jti, TimeSpan? ttl = null);
+    Task<bool> IsJtiBlacklistedAsync(string jti);
+
+    /// <summary>
     /// Revokes ALL tokens issued for a user before now (e.g. after password change).
     /// </summary>
     Task RevokeUserTokensAsync(Guid userId);

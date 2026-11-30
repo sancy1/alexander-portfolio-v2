@@ -6,6 +6,7 @@ using System.Security.Claims;
 using System.Text.Json;
 using AuthService.API.Security;
 using AuthService.Application.Interfaces.Persistence;
+using AuthService.Application.Interfaces.Security;
 using AuthService.Domain.Entities;
 using AuthService.Infrastructure.Persistence;
 using Microsoft.AspNetCore.Authorization;
@@ -24,15 +25,18 @@ public class UserSettingsController : ControllerBase
     private readonly AppDbContext _db;
     private readonly ISocialUserRepository _socialUserRepository;
     private readonly IUnitOfWork _unitOfWork;
+    private readonly ITokenBlacklistService _tokenBlacklist;
 
     public UserSettingsController(
         AppDbContext db,
         ISocialUserRepository socialUserRepository,
-        IUnitOfWork unitOfWork)
+        IUnitOfWork unitOfWork,
+        ITokenBlacklistService tokenBlacklist)
     {
         _db = db;
         _socialUserRepository = socialUserRepository;
         _unitOfWork = unitOfWork;
+        _tokenBlacklist = tokenBlacklist;
     }
 
     private Guid GetUserId()
@@ -41,6 +45,25 @@ public class UserSettingsController : ControllerBase
         if (string.IsNullOrEmpty(claim) || !Guid.TryParse(claim, out var id))
             throw new UnauthorizedAccessException("Invalid token");
         return id;
+    }
+
+    /// <summary>Reads the jti claim from the caller's bearer token (cookie or header).</summary>
+    private string? ExtractJtiFromRequest()
+    {
+        var token = Request.Cookies["access_token"];
+        if (string.IsNullOrEmpty(token))
+        {
+            var auth = Request.Headers["Authorization"].ToString();
+            if (auth.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
+                token = auth["Bearer ".Length..].Trim();
+        }
+        if (string.IsNullOrEmpty(token)) return null;
+        try
+        {
+            var jwt = new System.IdentityModel.Tokens.Jwt.JwtSecurityTokenHandler().ReadJwtToken(token);
+            return jwt.Claims.FirstOrDefault(c => c.Type == System.IdentityModel.Tokens.Jwt.JwtRegisteredClaimNames.Jti)?.Value;
+        }
+        catch { return null; }
     }
 
     // =========================================================================
@@ -111,6 +134,11 @@ public class UserSettingsController : ControllerBase
         session.Revoke();
         await _db.SaveChangesAsync();
 
+        // Kill the actual token: blacklist its jti so the JWT dies immediately
+        // instead of living until natural expiry.
+        if (!string.IsNullOrEmpty(session.Jti))
+            await _tokenBlacklist.BlacklistJtiAsync(session.Jti);
+
         return Ok(new { message = "Session revoked" });
     }
 
@@ -118,12 +146,19 @@ public class UserSettingsController : ControllerBase
     public async Task<IActionResult> RevokeOtherSessions()
     {
         var userId = GetUserId();
+
+        // Identify the caller's own session so we don't revoke it.
+        var currentJti = ExtractJtiFromRequest();
         var sessions = await _db.UserSessions
-            .Where(s => s.UserId == userId && s.RevokedAt == null)
+            .Where(s => s.UserId == userId && s.RevokedAt == null
+                        && (currentJti == null || s.Jti != currentJti))
             .ToListAsync();
 
         foreach (var s in sessions) s.Revoke();
         await _db.SaveChangesAsync();
+
+        foreach (var s in sessions.Where(s => !string.IsNullOrEmpty(s.Jti)))
+            await _tokenBlacklist.BlacklistJtiAsync(s.Jti!);
 
         return Ok(new { message = $"Revoked {sessions.Count} session(s)" });
     }
@@ -160,6 +195,11 @@ public class UserSettingsController : ControllerBase
         var filtered = prefs.Where(kv => allowed.Contains(kv.Key))
                             .ToDictionary(kv => kv.Key, kv => kv.Value);
 
+        // Cap total serialized size — prefs are a UI blob, not a data store.
+        var serialized = JsonSerializer.Serialize(filtered);
+        if (serialized.Length > 8192)
+            return BadRequest(new { message = "Preferences payload too large (max 8 KB)." });
+
         var entity = await _db.UserUiPrefs.FindAsync(userId);
         if (entity == null)
         {
@@ -167,7 +207,7 @@ public class UserSettingsController : ControllerBase
             _db.UserUiPrefs.Add(entity);
         }
 
-        entity.Update(JsonSerializer.Serialize(filtered));
+        entity.Update(serialized);
         await _db.SaveChangesAsync();
 
         return Ok(new { prefs = filtered, updatedAt = entity.UpdatedAt });

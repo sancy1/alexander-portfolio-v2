@@ -165,7 +165,7 @@ public class UserIntegrationsController : ControllerBase
         if (ghUser == null) return Redirect(SettingsRedirect("error", "profile_fetch_failed"));
 
         await UpsertIntegrationAsync(userId, "github", ghUser.Id.ToString(), ghUser.Login,
-            ghUser.AvatarUrl, tokenJson.AccessToken, "read:user user:email");
+            ghUser.AvatarUrl, tokenJson.AccessToken, null, null, "read:user user:email");
 
         return Redirect(SettingsRedirect("connected", "github"));
     }
@@ -207,7 +207,9 @@ public class UserIntegrationsController : ControllerBase
         if (gUser == null) return Redirect(SettingsRedirect("error", "profile_fetch_failed"));
 
         await UpsertIntegrationAsync(userId, "google", gUser.Id, gUser.Email,
-            gUser.Picture, tokenJson.AccessToken, "email profile");
+            gUser.Picture, tokenJson.AccessToken, tokenJson.RefreshToken,
+            tokenJson.ExpiresIn.HasValue ? DateTime.UtcNow.AddSeconds(tokenJson.ExpiresIn.Value) : null,
+            "email profile");
 
         return Redirect(SettingsRedirect("connected", "google"));
     }
@@ -217,7 +219,8 @@ public class UserIntegrationsController : ControllerBase
     // =========================================================================
 
     private async Task UpsertIntegrationAsync(Guid userId, string provider, string providerUserId,
-        string? username, string? avatarUrl, string accessToken, string scopes)
+        string? username, string? avatarUrl, string accessToken,
+        string? refreshToken, DateTime? tokenExpiresAt, string scopes)
     {
         var existing = await _db.UserIntegrations
             .FirstOrDefaultAsync(i => i.UserId == userId && i.Provider == provider);
@@ -232,6 +235,11 @@ public class UserIntegrationsController : ControllerBase
         existing.Username = username;
         existing.AvatarUrl = avatarUrl;
         existing.AccessTokenEncrypted = SecretProtector.Encrypt(accessToken);
+        // Google only returns refresh_token on first consent — keep the existing
+        // one if this response didn't include a new one.
+        if (!string.IsNullOrEmpty(refreshToken))
+            existing.RefreshTokenEncrypted = SecretProtector.Encrypt(refreshToken);
+        existing.TokenExpiresAt = tokenExpiresAt;
         existing.Scopes = scopes;
         existing.Status = "active";
         existing.ConnectedAt = DateTime.UtcNow;
@@ -357,6 +365,8 @@ public class UserIntegrationsController : ControllerBase
     private class GoogleTokenResponse
     {
         [JsonPropertyName("access_token")] public string? AccessToken { get; set; }
+        [JsonPropertyName("refresh_token")] public string? RefreshToken { get; set; }
+        [JsonPropertyName("expires_in")] public int? ExpiresIn { get; set; }
     }
 
     private class GoogleUserInfo

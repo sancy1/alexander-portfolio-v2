@@ -41,6 +41,24 @@ public class JwtBlacklistMiddleware
                     return;
                 }
 
+                // Per-session revocation: the session's jti was blacklisted
+                // when the user revoked that session in Settings > Security.
+                try
+                {
+                    var jwtForJti = new JwtSecurityTokenHandler().ReadJwtToken(token);
+                    var jti = jwtForJti.Claims.FirstOrDefault(c => c.Type == JwtRegisteredClaimNames.Jti)?.Value;
+                    if (!string.IsNullOrEmpty(jti) && await tokenBlacklistService.IsJtiBlacklistedAsync(jti))
+                    {
+                        context.Response.StatusCode = 401;
+                        await context.Response.WriteAsJsonAsync(new { message = "Session has been revoked. Please login again." });
+                        return;
+                    }
+                }
+                catch
+                {
+                    // Unparseable token — signature validation downstream will reject it.
+                }
+
                 // User-scoped revocation: tokens issued before a password
                 // change/reset are dead even if not individually blacklisted.
                 var userIdClaim = context.User.FindFirst(ClaimTypes.NameIdentifier)?.Value;

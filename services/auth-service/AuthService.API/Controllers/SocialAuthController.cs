@@ -110,14 +110,15 @@ public class SocialAuthController : ControllerBase
         }
 
         var user = await _socialUserRepository.GetByIdAsync(userId.Value);
-        if (user == null || user.IsDeleted)
+        if (user == null || user.IsDeleted || user.IsAdminBlocked
+            || user.Status != AuthService.Domain.Enums.AccountStatus.Active)
         {
-            return Unauthorized(new { message = "Account not found." });
+            return Unauthorized(new { message = "Account not found or not active." });
         }
 
         var token = _jwtGenerator.GenerateUserToken(user);
         SetAuthCookie(token);
-        await RecordSessionAsync(userId.Value);
+        await RecordSessionAsync(userId.Value, token);
 
         return Ok(new
         {
@@ -134,7 +135,7 @@ public class SocialAuthController : ControllerBase
     /// Records an active session row for the Settings > Security sessions list.
     /// Best-effort: failures are logged but never block login.
     /// </summary>
-    private async Task RecordSessionAsync(Guid userId)
+    private async Task RecordSessionAsync(Guid userId, string? token = null)
     {
         try
         {
@@ -142,6 +143,7 @@ public class SocialAuthController : ControllerBase
             _db.UserSessions.Add(new UserSession
             {
                 UserId = userId,
+                Jti = ExtractJti(token),
                 UserAgent = string.IsNullOrEmpty(userAgent) ? null : userAgent[..Math.Min(userAgent.Length, 500)],
                 IpAddress = HttpContext.Connection.RemoteIpAddress?.ToString(),
                 DeviceLabel = BuildDeviceLabel(userAgent)
@@ -152,6 +154,18 @@ public class SocialAuthController : ControllerBase
         {
             // Session tracking is best-effort; never fail a login because of it.
         }
+    }
+
+    /// <summary>Reads the jti claim without validating the signature (token was just issued).</summary>
+    private static string? ExtractJti(string? token)
+    {
+        if (string.IsNullOrEmpty(token)) return null;
+        try
+        {
+            var jwt = new System.IdentityModel.Tokens.Jwt.JwtSecurityTokenHandler().ReadJwtToken(token);
+            return jwt.Claims.FirstOrDefault(c => c.Type == System.IdentityModel.Tokens.Jwt.JwtRegisteredClaimNames.Jti)?.Value;
+        }
+        catch { return null; }
     }
 
     private static string? BuildDeviceLabel(string? userAgent)
@@ -387,7 +401,7 @@ public class SocialAuthController : ControllerBase
             }
 
             SetAuthCookie(result.Token);
-            if (result.UserId.HasValue) await RecordSessionAsync(result.UserId.Value);
+            if (result.UserId.HasValue) await RecordSessionAsync(result.UserId.Value, result.Token);
         }
 
         return Ok(new
@@ -538,7 +552,7 @@ public class SocialAuthController : ControllerBase
             }
 
             SetAuthCookie(result.Token);
-            if (result.UserId.HasValue) await RecordSessionAsync(result.UserId.Value);
+            if (result.UserId.HasValue) await RecordSessionAsync(result.UserId.Value, result.Token);
         }
 
         return Ok(new

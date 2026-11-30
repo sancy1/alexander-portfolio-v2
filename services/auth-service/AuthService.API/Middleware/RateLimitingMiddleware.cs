@@ -22,6 +22,14 @@ public class RateLimitingMiddleware
         ("/api/v1/auth/github/callback", 20, TimeSpan.FromMinutes(1)),
         ("/api/v1/auth/users/complete-registration", 10, TimeSpan.FromMinutes(1)),
         ("/api/v1/auth/users/account/restore", 5, TimeSpan.FromMinutes(1)),
+        // 2FA — TOTP brute-force protection (6-digit codes)
+        ("/api/v1/auth/2fa/verify-login", 5, TimeSpan.FromMinutes(1)),
+        ("/api/v1/auth/users/2fa/verify", 5, TimeSpan.FromMinutes(1)),
+        ("/api/v1/auth/users/2fa/setup", 10, TimeSpan.FromMinutes(1)),
+        ("/api/v1/auth/users/2fa", 20, TimeSpan.FromMinutes(1)),
+        // Integration OAuth callbacks
+        ("/api/v1/auth/users/integrations/github/callback", 20, TimeSpan.FromMinutes(1)),
+        ("/api/v1/auth/users/integrations/google/callback", 20, TimeSpan.FromMinutes(1)),
         ("/api/outbox/pending", 60, TimeSpan.FromMinutes(1)),
         ("/api/outbox/ack", 60, TimeSpan.FromMinutes(1)),
     ];

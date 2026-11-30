@@ -55,7 +55,8 @@ public class JwtGenerator : IJwtGenerator
             new Claim(ClaimTypes.Name, user.DisplayName),
             new Claim(ClaimTypes.Role, "User"),
             new Claim("type", "user"),
-            new Claim("provider", user.Provider.ToString())
+            new Claim("provider", user.Provider.ToString()),
+            new Claim(JwtRegisteredClaimNames.Jti, Guid.NewGuid().ToString())
         };
 
         return GenerateToken(claims);

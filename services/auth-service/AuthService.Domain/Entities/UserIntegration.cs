@@ -40,6 +40,13 @@ public class UserIntegration
     [MaxLength(2000)]
     public string? AccessTokenEncrypted { get; set; }
 
+    /// <summary>Encrypted OAuth refresh token (AES-256-GCM, base64). Google only — GitHub tokens don't expire.</summary>
+    [MaxLength(2000)]
+    public string? RefreshTokenEncrypted { get; set; }
+
+    /// <summary>When the access token expires (null = non-expiring, e.g. GitHub).</summary>
+    public DateTime? TokenExpiresAt { get; set; }
+
     /// <summary>Granted OAuth scopes.</summary>
     [MaxLength(500)]
     public string? Scopes { get; set; }
@@ -56,6 +63,8 @@ public class UserIntegration
     {
         Status = "revoked";
         AccessTokenEncrypted = null;
+        RefreshTokenEncrypted = null;
+        TokenExpiresAt = null;
         UpdatedAt = DateTime.UtcNow;
     }
 }

@@ -19,7 +19,27 @@ env:
   IMAGE_TAG: ${{ github.sha }}
 
 jobs:
+  check-secrets:
+    runs-on: ubuntu-latest
+    outputs:
+      configured: ${{ steps.check.outputs.configured }}
+    steps:
+      - id: check
+        run: |
+          if [ -n "${{ secrets.OCIR_AUTH_TOKEN }}" ] && \
+             [ -n "${{ secrets.OCIR_USERNAME }}" ] && \
+             [ -n "${{ secrets.OCIR_TENANCY }}" ] && \
+             [ -n "${{ secrets.OCIR_NAMESPACE }}" ] && \
+             [ -n "${{ secrets.ORACLE_VM_SSH_KEY }}" ]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::OCIR/Oracle secrets not configured — skipping Oracle deploy. See deploy/oracle/README.md."
+          fi
+
   build-and-push:
+    needs: check-secrets
+    if: needs.check-secrets.outputs.configured == 'true'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false

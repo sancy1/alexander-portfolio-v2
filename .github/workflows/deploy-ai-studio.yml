@@ -39,8 +39,8 @@ jobs:
       - name: Deploy to Render
         run: |
           curl -X POST \
-            https://api.render.com/deploy/srv-${{ secrets.RENDER_AI_STUDIO_ID }} \
+            "https://api.render.com/v1/services/${{ secrets.RENDER_AI_STUDIO_ID }}/deploys" \
             -H "Authorization: Bearer ${{ secrets.RENDER_API_KEY }}" \
             -H "Content-Type: application/json" \
-            -d '{"imageUrl":"${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ github.sha }}"}' \
+            -d '{"clearCache":"do_not_clear"}' \
             -f

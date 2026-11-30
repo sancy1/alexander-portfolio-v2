@@ -154,7 +154,7 @@ public sealed class SourceOutboxPollerJob : BackgroundService
                 EventType = msg.EventType,
                 RoutingKey = msg.RoutingKey,
                 SourceService = _options.SourceService,
-                Payload = msg.Payload,
+                Payload = NormalizePayload(msg.Payload),
                 ReceivedAt = DateTime.UtcNow,
                 Processed = false,
                 ProcessedAt = null,
@@ -191,9 +191,16 @@ public sealed class SourceOutboxPollerJob : BackgroundService
         try
         {
             var client = _httpClientFactory.CreateClient(_options.HttpClientName);
-            using var req = new HttpRequestMessage(HttpMethod.Post, "/api/outbox/ack");
+            using var req = new HttpRequestMessage(HttpMethod.Post, $"{_options.OutboxPath}/ack");
             req.Headers.Add("X-Api-Key", apiKey);
-            req.Content = JsonContent.Create(new { messageIds, consumer = ConsumerId });
+            // Send both casings: .NET services bind messageIds; ai-studio (Pydantic)
+            // binds message_ids. Extra fields are ignored on both sides.
+            req.Content = JsonContent.Create(new
+            {
+                messageIds,
+                message_ids = messageIds,
+                consumer = ConsumerId
+            });
 
             using var resp = await client.SendAsync(req, ct);
             resp.EnsureSuccessStatusCode();
@@ -211,7 +218,7 @@ public sealed class SourceOutboxPollerJob : BackgroundService
     private async Task<List<OutboxMessage>> FetchPendingAsync(string apiKey, CancellationToken ct)
     {
         var client = _httpClientFactory.CreateClient(_options.HttpClientName);
-        var url = $"/api/outbox/pending?consumer={ConsumerId}&limit={BatchSize}";
+        var url = $"{_options.OutboxPath}/pending?consumer={ConsumerId}&limit={BatchSize}";
 
         using var req = new HttpRequestMessage(HttpMethod.Get, url);
         req.Headers.Add("X-Api-Key", apiKey);
@@ -221,6 +228,13 @@ public sealed class SourceOutboxPollerJob : BackgroundService
 
         var payload = await resp.Content.ReadFromJsonAsync<OutboxResponse>(cancellationToken: ct);
         return payload?.Messages ?? new List<OutboxMessage>();
+    }
+
+    /// <summary>Payload may be a JSON string (envelope text) or a JSON object — normalize to raw text.</summary>
+    private static string NormalizePayload(JsonElement? payload)
+    {
+        if (payload is not { } p) return string.Empty;
+        return p.ValueKind == JsonValueKind.String ? (p.GetString() ?? string.Empty) : p.GetRawText();
     }
 
     private sealed class OutboxResponse
@@ -243,8 +257,9 @@ public sealed class SourceOutboxPollerJob : BackgroundService
         [JsonPropertyName("routingKey")]
         public string RoutingKey { get; set; } = string.Empty;
 
+        /// <summary>Envelope JSON — string on .NET services, may be object on ai-studio.</summary>
         [JsonPropertyName("payload")]
-        public string Payload { get; set; } = string.Empty;
+        public JsonElement? Payload { get; set; }
 
         [JsonPropertyName("createdAt")]
         public DateTime CreatedAt { get; set; }
@@ -262,4 +277,7 @@ public sealed class SourceOutboxPollerJobOptions
 
     /// <summary>Env var holding the per-consumer API key for this source.</summary>
     public required string ApiKeyEnvVar { get; init; }
+
+    /// <summary>Outbox route prefix — "/api/outbox" (auth) or "/api/v1/outbox" (others).</summary>
+    public required string OutboxPath { get; init; }
 }

@@ -119,6 +119,91 @@ Notes:
 
 ---
 
+## Record Service (.NET) — port `5295`
+
+```powershell
+cd services\record-service
+
+# Option A — from service root
+dotnet run --project RecordService.API
+
+# Option B — from project dir
+cd RecordService.API
+dotnet run
+```
+
+| Check | Command |
+|---|---|
+| Health | `curl http://localhost:5295/api/v1/health` |
+| Ping | `curl http://localhost:5295/api/v1/health/ping` |
+| Swagger UI | http://localhost:5295/swagger (basic auth) |
+| ApiPilot OpenAPI | `curl http://localhost:5295/openapi/v1.json` |
+| Outbox pending | `curl -H "X-Api-Key: <INTER_SERVICE_API_KEY>" "http://localhost:5295/api/v1/outbox/pending?consumer=activity-service&limit=5"` |
+
+Notes:
+- `.env` lives in `RecordService.API/` — `DB_SCHEMA=record` via SearchPath.
+- Outbox endpoints (`/api/v1/outbox/*`) use API-key auth; per-consumer keys via `INTER_SERVICE_API_KEY_<SERVICE>`.
+- EF migrations: `dotnet ef database update --project RecordService.Infrastructure --startup-project RecordService.API`
+  (run from `services\record-service`; `dotnet-ef` is a repo-local tool).
+
+---
+
+## Risk Service (.NET) — port `5292`
+
+```powershell
+cd services\risk-service
+
+# Option A — from service root
+dotnet run --project RiskService.API
+
+# Option B — from project dir
+cd RiskService.API
+dotnet run
+```
+
+| Check | Command |
+|---|---|
+| Health | `curl http://localhost:5292/api/v1/health` |
+| Ping | `curl http://localhost:5292/api/v1/health/ping` |
+
+Notes:
+- `.env` lives in `RiskService.API/`.
+- Abuse-report intake for public record/blog actions.
+
+---
+
+## Activity Service (.NET) — port `5293`
+
+```powershell
+cd services\activity-service
+
+# Option A — from service root
+dotnet run --project ActivityService.API
+
+# Option B — from project dir
+cd ActivityService.API
+dotnet run
+```
+
+| Check | Command |
+|---|---|
+| Health | `curl http://localhost:5293/api/v1/health` |
+| Ping | `curl http://localhost:5293/api/v1/health/ping` |
+| Swagger UI | http://localhost:5293/swagger (basic auth, when `ENABLE_SWAGGER=true`) |
+| ApiPilot OpenAPI | `curl http://localhost:5293/openapi/v1.json` |
+| Activity feed (JWT) | `curl -H "Authorization: Bearer <jwt>" "http://localhost:5293/api/v1/activity?limit=20"` |
+| Stats / trend / breakdown | `curl -H "Authorization: Bearer <jwt>" http://localhost:5293/api/v1/activity/stats?period=week` |
+
+Notes:
+- `.env` lives in `ActivityService.API/` — schema `activity` via SearchPath.
+- Polls outbox of auth (`/api/outbox`), blog/record/ai-studio (`/api/v1/outbox`) every 5s as consumer `activity-service`.
+- Requires `INTER_SERVICE_API_KEY_ACTIVITY` on each producer .env + matching `*_SERVICE_API_KEY` here.
+- EF migrations: `dotnet ef database update --project ActivityService.Infrastructure --startup-project ActivityService.API`
+  (run from `services\activity-service\ActivityService.API`; `dotnet-ef` is a repo-local tool).
+- `APIPILOT_FORCE_CSRF=true` enables CSRF checks in Development.
+
+---
+
 ## Port Map
 
 | Service | Port | Health Path |
@@ -127,3 +212,6 @@ Notes:
 | landing-page-service | 5287 | `/api/v1/health`, `/api/v1/health/ping` |
 | notification-service | 8081 | `/health`, `/ready`, `/api/v1/ping` |
 | blog-service | 5290 | `/api/v1/health`, `/api/v1/health/ping` |
+| risk-service | 5292 | `/api/v1/health`, `/api/v1/health/ping` |
+| record-service | 5295 | `/api/v1/health`, `/api/v1/health/ping` |
+| activity-service | 5293 | `/api/v1/health`, `/api/v1/health/ping` |

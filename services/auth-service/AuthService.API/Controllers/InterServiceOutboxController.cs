@@ -33,6 +33,7 @@ public class InterServiceOutboxController : ControllerBase
         ("INTER_SERVICE_API_KEY_NOTIFICATION", "notification-service"),
         ("INTER_SERVICE_API_KEY_BLOG", "blog-service"),
         ("INTER_SERVICE_API_KEY_LANDING", "landing-page-service"),
+        ("INTER_SERVICE_API_KEY_ACTIVITY", "activity-service"),
     };
 
     private readonly Dictionary<string, string> _consumerKeyMap = new(StringComparer.Ordinal);
@@ -70,7 +71,8 @@ public class InterServiceOutboxController : ControllerBase
     /// </summary>
     private static readonly HashSet<string> AllowedConsumers = new(StringComparer.Ordinal)
     {
-        "notification-service",
+        "notification-,
+        "activity-service"service",
         "blog-service"
     };
 

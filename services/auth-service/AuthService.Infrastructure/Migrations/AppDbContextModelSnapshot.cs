@@ -402,6 +402,33 @@ namespace AuthService.Infrastructure.Migrations
                     b.ToTable("SocialUsers");
                 });
 
+            modelBuilder.Entity("AuthService.Domain.Entities.UserSecuritySettings", b =>
+                {
+                    b.Property<Guid>("UserId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<bool>("TotpEnabled")
+                        .HasColumnType("boolean");
+
+                    b.Property<DateTime?>("TotpEnabledAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("TotpSecretEncrypted")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("UserId");
+
+                    b.ToTable("UserSecuritySettings", (string)null);
+                });
+
             modelBuilder.Entity("AuthService.Domain.Entities.UserSession", b =>
                 {
                     b.Property<Guid>("Id")

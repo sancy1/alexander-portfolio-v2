@@ -4,12 +4,15 @@
 
 using System.Security.Claims;
 using System.Text.Json;
+using AuthService.API.Security;
 using AuthService.Application.Interfaces.Persistence;
 using AuthService.Domain.Entities;
 using AuthService.Infrastructure.Persistence;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using OtpNet;
+using QRCoder;
 
 namespace AuthService.API.Controllers;
 
@@ -168,5 +171,187 @@ public class UserSettingsController : ControllerBase
         await _db.SaveChangesAsync();
 
         return Ok(new { prefs = filtered, updatedAt = entity.UpdatedAt });
+    }
+
+    // =========================================================================
+    // TWO-FACTOR AUTHENTICATION (Settings > Security > 2FA)
+    // =========================================================================
+
+    private const string TotpIssuer = "AlexanderPortfolio";
+
+    [HttpGet("2fa")]
+    public async Task<IActionResult> GetTwoFactor()
+    {
+        var userId = GetUserId();
+        var settings = await _db.UserSecuritySettings.FindAsync(userId);
+
+        return Ok(new
+        {
+            enabled = settings?.TotpEnabled ?? false,
+            enrolledAt = settings?.TotpEnabledAt
+        });
+    }
+
+    public record TotpVerifyRequest(string Code);
+
+    [HttpPost("2fa/setup")]
+    public async Task<IActionResult> SetupTwoFactor()
+    {
+        var userId = GetUserId();
+        var user = await _socialUserRepository.GetByIdAsync(userId);
+        if (user == null) return NotFound(new { message = "User not found" });
+
+        var existing = await _db.UserSecuritySettings.FindAsync(userId);
+        if (existing?.TotpEnabled == true)
+            return BadRequest(new { message = "2FA is already enabled. Disable it first to re-enroll." });
+
+        // Generate a new secret and store it encrypted (pending until verified)
+        var key = KeyGeneration.GenerateRandomKey(20);
+        var base32Secret = Base32Encoding.ToString(key);
+        var encrypted = SecretProtector.Encrypt(base32Secret);
+
+        if (existing == null)
+        {
+            existing = new UserSecuritySettings { UserId = userId };
+            _db.UserSecuritySettings.Add(existing);
+        }
+        existing.SetPendingSecret(encrypted);
+        await _db.SaveChangesAsync();
+
+        var otpUri = $"otpauth://totp/{TotpIssuer}:{Uri.EscapeDataString(user.Email)}?secret={base32Secret}&issuer={TotpIssuer}&digits=6&period=30";
+
+        // QR code as PNG data URL for the frontend to render
+        string qrDataUrl;
+        using (var qrGenerator = new QRCodeGenerator())
+        using (var qrData = qrGenerator.CreateQrCode(otpUri, QRCodeGenerator.ECCLevel.Q))
+        using (var qrCode = new PngByteQRCode(qrData))
+        {
+            var pngBytes = qrCode.GetGraphic(6);
+            qrDataUrl = "data:image/png;base64," + Convert.ToBase64String(pngBytes);
+        }
+
+        return Ok(new
+        {
+            secret = base32Secret,   // shown for manual entry fallback
+            otpauthUri = otpUri,
+            qrCodeDataUrl = qrDataUrl,
+            message = "Scan the QR code with your authenticator app, then verify with a code."
+        });
+    }
+
+    [HttpPost("2fa/verify")]
+    public async Task<IActionResult> VerifyTwoFactor([FromBody] TotpVerifyRequest request)
+    {
+        var userId = GetUserId();
+        var settings = await _db.UserSecuritySettings.FindAsync(userId);
+        if (settings?.TotpSecretEncrypted == null)
+            return BadRequest(new { message = "No pending 2FA setup. Call /2fa/setup first." });
+
+        string secret;
+        try { secret = SecretProtector.Decrypt(settings.TotpSecretEncrypted); }
+        catch { return BadRequest(new { message = "Stored secret is corrupt. Restart setup." }); }
+
+        var totp = new Totp(Base32Encoding.ToBytes(secret));
+        if (!totp.VerifyTotp(request.Code?.Replace(" ", ""), out _, new VerificationWindow(previous: 1, future: 1)))
+            return BadRequest(new { message = "Invalid code. Check your authenticator app and try again." });
+
+        settings.EnableTotp();
+        await _db.SaveChangesAsync();
+
+        return Ok(new { enabled = true, enrolledAt = settings.TotpEnabledAt });
+    }
+
+    [HttpDelete("2fa")]
+    public async Task<IActionResult> DisableTwoFactor([FromBody] TotpVerifyRequest request)
+    {
+        var userId = GetUserId();
+        var settings = await _db.UserSecuritySettings.FindAsync(userId);
+        if (settings?.TotpEnabled != true || settings.TotpSecretEncrypted == null)
+            return BadRequest(new { message = "2FA is not enabled." });
+
+        // Require a valid current code to disable — prevents session-hijack disable
+        string secret;
+        try { secret = SecretProtector.Decrypt(settings.TotpSecretEncrypted); }
+        catch { return BadRequest(new { message = "Stored secret is corrupt." }); }
+
+        var totp = new Totp(Base32Encoding.ToBytes(secret));
+        if (!totp.VerifyTotp(request.Code?.Replace(" ", ""), out _, new VerificationWindow(previous: 1, future: 1)))
+            return BadRequest(new { message = "Invalid code. Enter a current code from your authenticator app." });
+
+        settings.DisableTotp();
+        await _db.SaveChangesAsync();
+
+        return Ok(new { enabled = false });
+    }
+
+    // =========================================================================
+    // GDPR DATA EXPORT (Settings > Danger Zone > Export data)
+    // =========================================================================
+
+    [HttpGet("export")]
+    public async Task<IActionResult> ExportData()
+    {
+        var userId = GetUserId();
+        var user = await _socialUserRepository.GetByIdAsync(userId);
+        if (user == null) return NotFound(new { message = "User not found" });
+
+        var sessions = await _db.UserSessions
+            .Where(s => s.UserId == userId)
+            .OrderByDescending(s => s.LastSeenAt)
+            .Select(s => new
+            {
+                deviceLabel = s.DeviceLabel,
+                ipAddress = s.IpAddress,
+                createdAt = s.CreatedAt,
+                lastSeenAt = s.LastSeenAt,
+                revokedAt = s.RevokedAt
+            })
+            .ToListAsync();
+
+        var uiPrefs = await _db.UserUiPrefs.FindAsync(userId);
+        var security = await _db.UserSecuritySettings.FindAsync(userId);
+
+        var export = new
+        {
+            exportedAt = DateTime.UtcNow,
+            profile = new
+            {
+                id = user.Id,
+                email = user.Email,
+                displayName = user.DisplayName,
+                avatarUrl = user.AvatarUrl,
+                provider = user.Provider.ToString(),
+                fullName = user.FullName,
+                jobTitle = user.JobTitle,
+                headline = user.Headline,
+                tagline = user.Tagline,
+                bio = user.Bio,
+                phone = user.Phone,
+                location = user.Location,
+                website = user.Website,
+                socialLinks = user.SocialLinks,
+                username = user.Username,
+                contactEmail = user.ContactEmail,
+                isAvailable = user.IsAvailable,
+                publicProfile = user.PublicProfile,
+                showActivity = user.ShowActivity,
+                createdAt = user.CreatedAt,
+                lastLoginAt = user.LastLoginAt
+            },
+            sessions,
+            uiPrefs = uiPrefs == null ? (JsonElement?)null : JsonSerializer.Deserialize<JsonElement>(uiPrefs.Prefs),
+            security = new
+            {
+                twoFactorEnabled = security?.TotpEnabled ?? false,
+                twoFactorEnabledAt = security?.TotpEnabledAt
+            },
+            note = "Data from other services (notifications, AI settings, blog, records) must be exported via their own APIs."
+        };
+
+        var json = JsonSerializer.Serialize(export, new JsonSerializerOptions { WriteIndented = true });
+        return File(
+            System.Text.Encoding.UTF8.GetBytes(json),
+            "application/json",
+            $"account-export-{userId}.json");
     }
 }

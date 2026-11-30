@@ -157,6 +157,7 @@ public class AppDbContext : DbContext
     public DbSet<EventRoute> EventRoutes { get; set; }
     public DbSet<UserSession> UserSessions { get; set; }
     public DbSet<UserUiPrefs> UserUiPrefs { get; set; }
+    public DbSet<UserSecuritySettings> UserSecuritySettings { get; set; }
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -326,6 +327,14 @@ public class AppDbContext : DbContext
         {
             entity.ToTable("UserUiPrefs");
             entity.HasKey(e => e.UserId);
+        });
+
+        // UserSecuritySettings Configuration (Settings > Security > 2FA)
+        modelBuilder.Entity<UserSecuritySettings>(entity =>
+        {
+            entity.ToTable("UserSecuritySettings");
+            entity.HasKey(e => e.UserId);
+            entity.Property(e => e.TotpSecretEncrypted).HasMaxLength(500);
         });
     }
 }

@@ -36,6 +36,16 @@ The prototype spec (below) describes **one page with 5 tabs** — but the real p
 
 ## 2. Architecture: Federated Settings
 
+### 2.0 Architecture decisions (explicit)
+
+| Decision | Choice | Rationale |
+|---|---|---|
+| Standalone `settings-service`? | **No** | A dedicated service would own no domain data — it would just proxy other services' settings, adding a hop and a failure point for zero benefit. Settings are domain data; they belong to the service that owns the domain. |
+| Where do UI prefs live? | **auth-service** (`auth.user_ui_prefs`) | Auth already owns the user identity record; theme/locale/density are identity-adjacent. One table, no new service. Extract later only if it grows (per-service UI overrides, dashboard layouts). |
+| Inter-service communication | **API only** | No service reads another service's tables. Each service exposes its own REST endpoints; the frontend calls them directly with the user's JWT. Cross-service needs (e.g. GDPR export aggregating all data) go through each service's own API, never shared DB access. |
+| Shared settings database? | **No** | No central settings store. Each service persists its own settings in its own schema (`notification.user_notification_preferences`, `ai_studio.user_ai_settings`, `auth.user_ui_prefs`, etc.). |
+| New service onboarding | **Registry entry + service endpoints** | A new service implements `GET/PUT /api/v1/{service}/preferences` (or domain-specific settings endpoints) and adds a `SettingsTab` to the frontend registry. No changes to other services. |
+
 ```
 ┌─────────────────────────────────────────────────────────────────┐
 │ Frontend: /account/settings                                      │
@@ -184,7 +194,7 @@ These live in a **new `user_ui_prefs` table** (or localStorage + sync) — they 
 | Sidebar collapsed | toggle | bool | `localStorage` only (device-specific) |
 | Keyboard shortcuts | toggle | bool | `user_ui_prefs.keyboard_shortcuts` |
 
-**Where stored:** new `settings` schema table `settings.user_ui_prefs` (user_id PK, JSONB prefs, updated_at). Owned by a new lightweight **settings-service** OR by auth-service (simpler — auth already owns identity). **Recommendation: auth-service** — it already owns the user record and avoids a new service for one table.
+**Where stored:** `auth.user_ui_prefs` table in **auth-service** (user_id PK, JSONB prefs, updated_at) — see §2.0 decision table. No standalone settings-service; auth-service owns the user identity record and this is identity-adjacent data. Endpoints: `GET/PUT /api/v1/auth/users/ui-prefs`.
 
 **Frontend libraries:**
 - `next-themes` (or equivalent) for theme switching with SSR-safe hydration

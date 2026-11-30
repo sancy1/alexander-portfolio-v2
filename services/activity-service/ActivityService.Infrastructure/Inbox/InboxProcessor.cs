@@ -77,20 +77,20 @@ RETURNING id";
         }
     }
 
-    public async Task<IReadOnlyList<InboxMessage>> GetUnprocessedAsync(int limit, CancellationToken ct = default)
+    public async Task<IReadOnlyList<InboxMessage>> GetUnprocessedAsync(string sourceService, int limit, CancellationToken ct = default)
     {
         return await _dbContext.InboxMessages
             .AsNoTracking()
-            .Where(m => !m.Processed)
+            .Where(m => !m.Processed && m.SourceService == sourceService)
             .OrderBy(m => m.ReceivedAt)
             .Take(limit)
             .ToListAsync(ct);
     }
 
-    public async Task MarkAsProcessedAsync(Guid eventId, string? error = null, CancellationToken ct = default)
+    public async Task MarkAsProcessedAsync(string sourceService, Guid eventId, string? error = null, CancellationToken ct = default)
     {
         var row = await _dbContext.InboxMessages
-            .FirstOrDefaultAsync(m => m.EventId == eventId, ct);
+            .FirstOrDefaultAsync(m => m.EventId == eventId && m.SourceService == sourceService, ct);
 
         if (row is null)
         {
@@ -110,6 +110,27 @@ RETURNING id";
             row.Error = error;
             _logger.LogWarning("Inbox row processing failed for event {EventId}; retry_count={RetryCount}", eventId, row.RetryCount);
         }
+
+        await _dbContext.SaveChangesAsync(ct);
+    }
+
+    public async Task MarkAsDeadLetterAsync(string sourceService, Guid eventId, string error, CancellationToken ct = default)
+    {
+        var row = await _dbContext.InboxMessages
+            .FirstOrDefaultAsync(m => m.EventId == eventId && m.SourceService == sourceService, ct);
+
+        if (row is null)
+        {
+            _logger.LogWarning("MarkAsDeadLetterAsync called for unknown event {EventId} from {Source}", eventId, sourceService);
+            return;
+        }
+
+        row.Processed = true;
+        row.ProcessedAt = DateTime.UtcNow;
+        row.RetryCount = row.RetryCount + 1;
+        row.Error = $"dead-letter: {error}";
+        _logger.LogWarning("Inbox row dead-lettered for event {EventId} from {Source}; retry_count={RetryCount}",
+            eventId, sourceService, row.RetryCount);
 
         await _dbContext.SaveChangesAsync(ct);
     }

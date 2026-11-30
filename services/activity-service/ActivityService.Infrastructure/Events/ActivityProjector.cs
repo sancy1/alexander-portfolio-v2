@@ -68,7 +68,10 @@ public sealed class ActivityProjector : IActivityProjector
             SourceService = message.SourceService,
             SourceEventId = envelope?.EventId ?? message.EventId.ToString(),
             SourceEventType = eventType,
-            Payload = innerPayload?.GetRawText(),
+            // F-06: auth-service payloads carry PII (email/username) — retain only
+            // the classified fields, not the raw payload. Other sources keep payload
+            // for re-classification (no PII in blog/record/ai-studio payloads).
+            Payload = message.SourceService == "auth-service" ? null : innerPayload?.GetRawText(),
             CreatedAt = occurredAt,
         };
 

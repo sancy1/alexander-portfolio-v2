@@ -17,6 +17,7 @@ public class SecurityHeadersMiddleware
         headers["Referrer-Policy"] = "no-referrer";
         headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()";
         headers["Content-Security-Policy"] = "default-src 'none'; frame-ancestors 'none'";
+        headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains";
 
         await _next(context);
     }

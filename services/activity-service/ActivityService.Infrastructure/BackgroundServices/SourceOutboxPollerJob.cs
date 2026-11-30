@@ -94,7 +94,7 @@ public sealed class SourceOutboxPollerJob : BackgroundService
 
     private async Task DrainBacklogAsync(IInboxProcessor inbox, IActivityProjector projector, CancellationToken ct)
     {
-        var backlog = await inbox.GetUnprocessedAsync(BatchSize, ct);
+        var backlog = await inbox.GetUnprocessedAsync(_options.SourceService, BatchSize, ct);
         if (backlog.Count == 0) return;
 
         _logger.LogDebug("Draining {Count} unprocessed inbox row(s) for {Source}.", backlog.Count, _options.SourceService);
@@ -106,19 +106,19 @@ public sealed class SourceOutboxPollerJob : BackgroundService
             if (row.RetryCount > MaxRetries)
             {
                 _logger.LogWarning("Inbox row {EventId} exceeded retry ceiling; dead-lettering.", row.EventId);
-                await inbox.MarkAsProcessedAsync(row.EventId, DeadLetterMessage, ct);
+                await inbox.MarkAsDeadLetterAsync(_options.SourceService, row.EventId, DeadLetterMessage, ct);
                 continue;
             }
 
             try
             {
                 await projector.ProjectAsync(row, ct);
-                await inbox.MarkAsProcessedAsync(row.EventId, null, ct);
+                await inbox.MarkAsProcessedAsync(_options.SourceService, row.EventId, null, ct);
             }
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Projection failed for inbox row {EventId}.", row.EventId);
-                await inbox.MarkAsProcessedAsync(row.EventId, ex.Message, ct);
+                await inbox.MarkAsProcessedAsync(_options.SourceService, row.EventId, ex.Message, ct);
             }
         }
     }
@@ -147,36 +147,52 @@ public sealed class SourceOutboxPollerJob : BackgroundService
         {
             ct.ThrowIfCancellationRequested();
 
-            var inboxRow = new InboxMessage
-            {
-                Id = Guid.NewGuid(),
-                EventId = msg.Id,
-                EventType = msg.EventType,
-                RoutingKey = msg.RoutingKey,
-                SourceService = _options.SourceService,
-                Payload = NormalizePayload(msg.Payload),
-                ReceivedAt = DateTime.UtcNow,
-                Processed = false,
-                ProcessedAt = null,
-                RetryCount = 0,
-                Error = null,
-                CreatedAt = DateTime.UtcNow
-            };
-
-            var inserted = await inbox.InsertIfNotExistsAsync(inboxRow, ct);
-            ackIds.Add(msg.Id);
-
-            if (!inserted) continue;
-
+            // Per-message isolation: a poison payload must not stall the batch.
             try
             {
-                await projector.ProjectAsync(inboxRow, ct);
-                await inbox.MarkAsProcessedAsync(inboxRow.EventId, null, ct);
+                var payload = NormalizePayload(msg.Payload);
+                if (!IsValidJson(payload))
+                {
+                    _logger.LogWarning("Skipping event {EventId} from {Source}: payload is not valid JSON.",
+                        msg.Id, _options.SourceService);
+                    continue; // do not ack — producer may retry with a fixed payload
+                }
+
+                var inboxRow = new InboxMessage
+                {
+                    Id = Guid.NewGuid(),
+                    EventId = msg.Id,
+                    EventType = msg.EventType,
+                    RoutingKey = msg.RoutingKey,
+                    SourceService = _options.SourceService,
+                    Payload = payload,
+                    ReceivedAt = DateTime.UtcNow,
+                    Processed = false,
+                    ProcessedAt = null,
+                    RetryCount = 0,
+                    Error = null,
+                    CreatedAt = DateTime.UtcNow
+                };
+
+                var inserted = await inbox.InsertIfNotExistsAsync(inboxRow, ct);
+                ackIds.Add(msg.Id);
+
+                if (!inserted) continue;
+
+                try
+                {
+                    await projector.ProjectAsync(inboxRow, ct);
+                    await inbox.MarkAsProcessedAsync(_options.SourceService, inboxRow.EventId, null, ct);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogError(ex, "Projection failed for newly ingested event {EventId}.", inboxRow.EventId);
+                    await inbox.MarkAsProcessedAsync(_options.SourceService, inboxRow.EventId, ex.Message, ct);
+                }
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "Projection failed for newly ingested event {EventId}.", inboxRow.EventId);
-                await inbox.MarkAsProcessedAsync(inboxRow.EventId, ex.Message, ct);
+                _logger.LogError(ex, "Failed to stage event {EventId} from {Source}; skipping.", msg.Id, _options.SourceService);
             }
         }
 
@@ -235,6 +251,21 @@ public sealed class SourceOutboxPollerJob : BackgroundService
     {
         if (payload is not { } p) return string.Empty;
         return p.ValueKind == JsonValueKind.String ? (p.GetString() ?? string.Empty) : p.GetRawText();
+    }
+
+    /// <summary>True when the payload parses as JSON (object, array, or scalar).</summary>
+    private static bool IsValidJson(string payload)
+    {
+        if (string.IsNullOrWhiteSpace(payload)) return false;
+        try
+        {
+            using var doc = JsonDocument.Parse(payload);
+            return true;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
     }
 
     private sealed class OutboxResponse

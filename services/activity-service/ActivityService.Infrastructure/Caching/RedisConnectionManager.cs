@@ -49,8 +49,12 @@ public sealed class RedisConnectionManager : IRedisConnectionManager
 
         cfg.CertificateValidation += (_, _, _, errors) =>
         {
-            if (errors == System.Net.Security.SslPolicyErrors.None) return true;
-            _logger.LogWarning("Redis SSL warning: {Errors}", errors);
+            // F-07: strict validation — reject any certificate error (no MITM).
+            if (errors != System.Net.Security.SslPolicyErrors.None)
+            {
+                _logger.LogWarning("Redis SSL certificate validation failed: {Errors}", errors);
+                return false;
+            }
             return true;
         };
 

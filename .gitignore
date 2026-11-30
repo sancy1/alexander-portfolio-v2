@@ -149,6 +149,7 @@ build/
 # Docker
 # ============================================================================
 **/.dockerignore
+!services/activity-service/.dockerignore
 **/docker-compose.override.yml
 
 # ============================================================================

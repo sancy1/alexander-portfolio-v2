@@ -58,7 +58,6 @@ builder.Services.AddScoped<ICorrelationContext, ActivityService.API.Adapters.Api
 builder.Services.AddApiPilotExceptions();
 builder.Services.AddApiPilotPagination();
 builder.Services.AddDataProtection();
-builder.Services.AddApiPilotCsrf();
 builder.Services.AddApiPilotCookies();
 builder.Services.AddCors(options =>
 {
@@ -123,9 +122,17 @@ if (allowHs256)
 }
 if (!string.IsNullOrWhiteSpace(jwksUrl))
 {
+    // F-04: JWKS must be HTTPS and must not follow redirects (prevents downgrade/MITM).
+    if (!jwksUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+    {
+        throw new InvalidOperationException("JWKS_URL must use HTTPS.");
+    }
     try
     {
-        using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
+        using var http = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false })
+        {
+            Timeout = TimeSpan.FromSeconds(10)
+        };
         var jwksJson = await http.GetStringAsync(jwksUrl);
         using var doc = System.Text.Json.JsonDocument.Parse(jwksJson);
         foreach (var k in doc.RootElement.GetProperty("keys").EnumerateArray())
@@ -451,6 +458,7 @@ using (var scope = app.Services.CreateScope())
 app.UseApiPilotCorrelation();
 app.UseApiPilotExceptions();
 app.UseMiddleware<ActivityService.API.Middleware.SecurityHeadersMiddleware>();
+app.UseCors("ExternalApi");
 
 // Forwarded headers — ForwardLimit=1 + optional known proxies (F-03 pattern).
 var forwardedHeaders = new ForwardedHeadersOptions
@@ -481,6 +489,7 @@ if (enableSwagger)
 {
     app.UseSwagger();
     app.UseSwaggerUI();
+    app.MapApiPilotOpenApi();
 }
 
 app.UseAuthentication();
@@ -492,7 +501,6 @@ if (!isDevelopment)
     app.MapApiPilotCsrf();
 }
 app.MapControllers();
-app.MapApiPilotOpenApi();
 await app.RunAsync();
 
 static int GetEnvInt(string key, int defaultValue) =>

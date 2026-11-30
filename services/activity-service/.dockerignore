@@ -1,0 +1,16 @@
+﻿# Secrets — never enter the build context
+**/.env
+**/.env.*
+!**/.env.example
+
+# Build artifacts
+**/bin/
+**/obj/
+**/.vs/
+**/.idea/
+**/.git/
+**/*.user
+**/*.suo
+
+# Test results
+**/TestResults/

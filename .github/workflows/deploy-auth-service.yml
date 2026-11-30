@@ -55,7 +55,7 @@
 #           dotnet-version: '9.0.x'
       
 #       - name: Setup Node.js (for Nx)
-#         uses: actions/setup-node@v4
+#         uses: actions/setup-node@v7
 #         with:
 #           node-version: '20'
       
@@ -190,7 +190,7 @@
 #           dotnet-version: '9.0.x'
       
 #       - name: Setup Node.js (for Nx)
-#         uses: actions/setup-node@v4
+#         uses: actions/setup-node@v7
 #         with:
 #           node-version: '20'
       
@@ -321,7 +321,7 @@ jobs:
           dotnet-version: '9.0.x'
       
       - name: Setup Node.js (for Nx)
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: '20'
       

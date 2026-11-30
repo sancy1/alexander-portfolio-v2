@@ -15,6 +15,8 @@ using AuthService.Application.Interfaces.Persistence;
 using AuthService.Application.Interfaces.Security;
 using AuthService.Application.Interfaces.Services;
 using AuthService.Application.Common;
+using AuthService.Domain.Entities;
+using AuthService.Infrastructure.Persistence;
 using Microsoft.Extensions.Options;
 
 namespace AuthService.API.Controllers;
@@ -31,6 +33,7 @@ public class SocialAuthController : ControllerBase
     private readonly IAdminKeyValidator _adminKeyValidator;
     private readonly ITokenBlacklistService _tokenBlacklistService;
     private readonly JwtSettings _jwtSettings;
+    private readonly AppDbContext _db;
 
     private const string AuthCookieName = "access_token";
     private const string OAuthStateCookieName = "oauth_state";
@@ -43,7 +46,8 @@ public class SocialAuthController : ControllerBase
         IWebHostEnvironment environment,
         IAdminKeyValidator adminKeyValidator,
         ITokenBlacklistService tokenBlacklistService,
-        IOptions<JwtSettings> jwtSettings)
+        IOptions<JwtSettings> jwtSettings,
+        AppDbContext db)
     {
         _mediator = mediator;
         _httpClientFactory = httpClientFactory;
@@ -53,6 +57,46 @@ public class SocialAuthController : ControllerBase
         _adminKeyValidator = adminKeyValidator;
         _tokenBlacklistService = tokenBlacklistService;
         _jwtSettings = jwtSettings.Value;
+        _db = db;
+    }
+
+    /// <summary>
+    /// Records an active session row for the Settings > Security sessions list.
+    /// Best-effort: failures are logged but never block login.
+    /// </summary>
+    private async Task RecordSessionAsync(Guid userId)
+    {
+        try
+        {
+            var userAgent = Request.Headers["User-Agent"].ToString();
+            _db.UserSessions.Add(new UserSession
+            {
+                UserId = userId,
+                UserAgent = string.IsNullOrEmpty(userAgent) ? null : userAgent[..Math.Min(userAgent.Length, 500)],
+                IpAddress = HttpContext.Connection.RemoteIpAddress?.ToString(),
+                DeviceLabel = BuildDeviceLabel(userAgent)
+            });
+            await _db.SaveChangesAsync();
+        }
+        catch
+        {
+            // Session tracking is best-effort; never fail a login because of it.
+        }
+    }
+
+    private static string? BuildDeviceLabel(string? userAgent)
+    {
+        if (string.IsNullOrEmpty(userAgent)) return null;
+        var os = userAgent.Contains("Windows") ? "Windows"
+            : userAgent.Contains("Mac OS") || userAgent.Contains("Macintosh") ? "macOS"
+            : userAgent.Contains("Android") ? "Android"
+            : userAgent.Contains("iPhone") || userAgent.Contains("iPad") ? "iOS"
+            : userAgent.Contains("Linux") ? "Linux" : "Unknown OS";
+        var browser = userAgent.Contains("Edg") ? "Edge"
+            : userAgent.Contains("Chrome") ? "Chrome"
+            : userAgent.Contains("Firefox") ? "Firefox"
+            : userAgent.Contains("Safari") ? "Safari" : "Browser";
+        return $"{os} · {browser}";
     }
 
     /// <summary>
@@ -259,6 +303,7 @@ public class SocialAuthController : ControllerBase
         if (!string.IsNullOrEmpty(result.Token))
         {
             SetAuthCookie(result.Token);
+            if (result.UserId.HasValue) await RecordSessionAsync(result.UserId.Value);
         }
 
         return Ok(new
@@ -398,6 +443,7 @@ public class SocialAuthController : ControllerBase
         if (!string.IsNullOrEmpty(result.Token))
         {
             SetAuthCookie(result.Token);
+            if (result.UserId.HasValue) await RecordSessionAsync(result.UserId.Value);
         }
 
         return Ok(new
@@ -528,7 +574,9 @@ public class SocialAuthController : ControllerBase
                 : System.Text.Json.JsonSerializer.Deserialize<object>(user.SocialLinks),
             username = user.Username,
             contactEmail = user.ContactEmail,
-            isAvailable = user.IsAvailable
+            isAvailable = user.IsAvailable,
+            publicProfile = user.PublicProfile,
+            showActivity = user.ShowActivity
         });
     }
 

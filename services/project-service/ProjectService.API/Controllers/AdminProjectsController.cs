@@ -71,15 +71,14 @@ public sealed class AdminProjectsController : ControllerBase
         return result.Success ? Ok(new { id }) : MapError(result);
     }
 
-    /// <summary>PATCH /api/v1/admin/projects/{id} — partial update (same body; null fields unchanged).</summary>
+    /// <summary>PATCH /api/v1/admin/projects/{id} — partial update (null fields unchanged).</summary>
     [HttpPatch("{id:guid}")]
     [ProducesResponseType(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
-    public async Task<IActionResult> Patch(Guid id, [FromBody] ProjectUpsertRequestDto dto, CancellationToken ct)
+    public async Task<IActionResult> Patch(Guid id, [FromBody] ProjectPatchRequestDto dto, CancellationToken ct)
     {
-        // PATCH shares the update path; clients send only changed fields.
-        var result = await _admin.UpdateAsync(id, dto.ToRequest(), ActorId, Ip, ct);
+        var result = await _admin.PatchAsync(id, dto.ToRequest(), ActorId, Ip, ct);
         return result.Success ? Ok(new { id }) : MapError(result);
     }
 
@@ -144,6 +143,28 @@ public sealed class AdminProjectsController : ControllerBase
     [ProducesResponseType(StatusCodes.Status200OK)]
     public async Task<IActionResult> Audit([FromQuery] Guid? entityId, [FromQuery] int limit = 50, CancellationToken ct = default)
         => Ok(new { entries = await _admin.ListAuditAsync(entityId, limit, ct) });
+
+    /// <summary>POST /api/v1/admin/projects/{id}/preview — create a draft preview token.</summary>
+    [HttpPost("{id:guid}/preview")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> CreatePreview(Guid id, CancellationToken ct)
+    {
+        var result = await _admin.CreatePreviewTokenAsync(id, ActorId, ct);
+        if (!result.Success) return NotFound(new { error = result.Error });
+        return Ok(new { token = result.Token, expiresAt = result.ExpiresAt });
+    }
+
+    /// <summary>GET /api/v1/admin/projects/{id}/demo-stats — demo session analytics.</summary>
+    [HttpGet("{id:guid}/demo-stats")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> DemoStats(Guid id, CancellationToken ct)
+    {
+        var stats = await _admin.GetDemoStatsAsync(id, ct);
+        if (stats is null) return NotFound(new { error = "not_found" });
+        return Ok(stats);
+    }
 
     private IActionResult MapError(AdminMutationResult result) => result.Error switch
     {

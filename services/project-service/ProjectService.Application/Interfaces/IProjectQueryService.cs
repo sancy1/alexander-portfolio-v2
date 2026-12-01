@@ -31,7 +31,8 @@ public sealed record ProjectCardDto(
     string IconKey,
     string HueFrom,
     string HueTo,
-    DateTime? PublishedAt);
+    DateTime? PublishedAt,
+    string? Demo);   // typed demo config jsonb
 
 /// <summary>Facet counts for the listing sidebar/tabs.</summary>
 public sealed record ProjectFacets(
@@ -60,13 +61,16 @@ public sealed record ProjectDetailDto(
     string? Content,    // jsonb detail payload (liveDemo, capabilities, etc.)
     string? Seo,
     string? Links,
+    string? Demo,       // typed demo config jsonb
     ProjectNeighbor? Prev,
-    ProjectNeighbor? Next);
+    ProjectNeighbor? Next,
+    IReadOnlyList<ProjectCardDto> Related);   // related-by-category (excludes self)
 
 /// <summary>Public read-side service — serves only published projects.</summary>
 public interface IProjectQueryService
 {
     Task<ProjectListResult> ListAsync(ProjectQuery query, CancellationToken ct = default);
     Task<ProjectDetailDto?> GetBySlugAsync(string slug, CancellationToken ct = default);
+    Task<ProjectDetailDto?> GetByPreviewTokenAsync(string token, CancellationToken ct = default);
     Task<IReadOnlyList<CategoryFacet>> GetCategoriesAsync(CancellationToken ct = default);
 }

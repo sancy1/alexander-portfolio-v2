@@ -32,6 +32,9 @@ public class AppDbContext : DbContext
     // Interactive demo sessions
     public DbSet<DemoSession> DemoSessions => Set<DemoSession>();
 
+    // Draft preview tokens
+    public DbSet<PreviewToken> PreviewTokens => Set<PreviewToken>();
+
     // Media (ImageKit-hosted assets: screenshots, demo assets)
     public DbSet<MediaAsset> MediaAssets => Set<MediaAsset>();
 

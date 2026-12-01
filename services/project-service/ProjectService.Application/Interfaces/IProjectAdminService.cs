@@ -24,7 +24,46 @@ public sealed record ProjectUpsertRequest(
     string? Content,
     string? Seo,
     string? Links,
+    string? Demo,
     int? ExpectedVersion);   // optimistic concurrency; null = skip check (create)
+
+/// <summary>Partial update payload — null fields are left unchanged.</summary>
+public sealed record ProjectPatchRequest(
+    string? Slug,
+    string? Name,
+    string? Description,
+    string? Tags,
+    Guid? CategoryId,
+    ProjectTab? Tab,
+    int? Year,
+    bool? IsFeatured,
+    string? IconKey,
+    string? HueFrom,
+    string? HueTo,
+    int? SortOrder,
+    string? Content,
+    string? Seo,
+    string? Links,
+    string? Demo,
+    int? ExpectedVersion);
+
+/// <summary>Preview token result.</summary>
+public sealed record PreviewTokenResult(
+    bool Success,
+    string? Error,
+    string? Token = null,
+    DateTime? ExpiresAt = null);
+
+/// <summary>Demo analytics for a project.</summary>
+public sealed record DemoStatsResult(
+    Guid ProjectId,
+    int TotalSessions,
+    int ActiveSessions,
+    int ClosedSessions,
+    int BlockedSessions,
+    int TotalQueries,
+    double AvgQueriesPerSession,
+    DateTime? LastSessionAt);
 
 /// <summary>Admin list item — includes draft/archived projects.</summary>
 public sealed record AdminProjectDto(
@@ -79,6 +118,7 @@ public interface IProjectAdminService
     Task<Project?> GetByIdAsync(Guid id, CancellationToken ct = default);
     Task<AdminMutationResult> CreateAsync(ProjectUpsertRequest request, Guid actorId, string? ip, CancellationToken ct = default);
     Task<AdminMutationResult> UpdateAsync(Guid id, ProjectUpsertRequest request, Guid actorId, string? ip, CancellationToken ct = default);
+    Task<AdminMutationResult> PatchAsync(Guid id, ProjectPatchRequest request, Guid actorId, string? ip, CancellationToken ct = default);
     Task<AdminMutationResult> DeleteAsync(Guid id, Guid actorId, string? ip, CancellationToken ct = default);
     Task<AdminMutationResult> PublishAsync(Guid id, Guid actorId, string? ip, CancellationToken ct = default);
     Task<AdminMutationResult> UnpublishAsync(Guid id, Guid actorId, string? ip, CancellationToken ct = default);
@@ -86,4 +126,6 @@ public interface IProjectAdminService
     Task<IReadOnlyList<ProjectVersionDto>> ListVersionsAsync(Guid id, CancellationToken ct = default);
     Task<AdminMutationResult> RestoreVersionAsync(Guid id, int versionNumber, Guid actorId, string? ip, CancellationToken ct = default);
     Task<IReadOnlyList<AuditLogDto>> ListAuditAsync(Guid? entityId, int limit, CancellationToken ct = default);
+    Task<PreviewTokenResult> CreatePreviewTokenAsync(Guid id, Guid actorId, CancellationToken ct = default);
+    Task<DemoStatsResult?> GetDemoStatsAsync(Guid id, CancellationToken ct = default);
 }

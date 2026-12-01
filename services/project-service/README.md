@@ -18,11 +18,12 @@ create, edit, publish, or delete projects.
 
 | Feature | Endpoint | Description |
 |---|---|---|
-| Project grid | `GET /api/v1/projects` | Faceted listing: `tab`, `category`, `year`, `q` (search), `sort` (`latest`/`oldest`/`az`/`za`), `page`, `limit`. Returns items + server-computed facet counts (tab counts, category counts, distinct years) so the UI never hardcodes numbers. Only `status = published` rows are served. |
-| Project detail | `GET /api/v1/projects/{slug}` | Full card + `content` jsonb (live demo config, badges, capabilities, try-it, how-it-works, tech stack, screenshots, architecture, use cases) + SEO/links + **prev/next** neighbors in canonical `sort_order` order. |
+| Project grid | `GET /api/v1/projects` | Faceted listing: `tab`, `category`, `year`, `q` (search via PostgreSQL ILIKE on name/description/tags), `sort` (`latest`/`oldest`/`az`/`za`), `page`, `limit`. Returns items + server-computed facet counts (tab counts, category counts, distinct years) so the UI never hardcodes numbers. Only `status = published` rows are served. |
+| Project detail | `GET /api/v1/projects/{slug}` | Full card + `content` jsonb (badges, capabilities, how-it-works, tech stack, screenshots, architecture, use cases) + `demo` jsonb (typed demo config) + SEO/links + **prev/next** neighbors + **related** projects (same category, max 4). |
+| Preview | `GET /api/v1/projects/preview/{token}` | View a draft project via a time-limited preview token (24h, max 50 uses). No auth required — token is the credential. |
 | Categories | `GET /api/v1/projects/categories` | Active categories with published-project counts for the sidebar nav. |
-| Demo session | `POST /api/v1/projects/{slug}/demo/session` | Create an interactive demo session (visitor id + IP + UA tracked). Resolves demo type (`none`/`embed`/`iframe`/`proxy_chat`/`mock`) and SSRF-validates proxy targets. Reuses fresh sessions per visitor+project. |
-| Demo query | `POST /api/v1/projects/{slug}/demo/query` | Execute a query against the project's demo backend (`proxy_chat`) or canned `mock` response. Session-scoped rate limits + query caps. |
+| Demo session | `POST /api/v1/projects/{slug}/demo/session` | Create an interactive demo session (visitor id + optional captcha + IP + UA tracked). Resolves demo type (`none`/`embed`/`iframe`/`proxy_chat`/`mock`) and SSRF-validates proxy targets. Reuses fresh sessions per visitor+project. |
+| Demo query | `POST /api/v1/projects/{slug}/demo/query` | Execute a query against the project's demo backend (`proxy_chat`) or canned `mock` response. Returns `{ reply, citations?, fallback? }`. Session-scoped rate limits + query caps. |
 | Demo close | `POST /api/v1/projects/{slug}/demo/close` | Close a session. |
 
 ### Admin surface (`Admin` JWT role only)
@@ -33,7 +34,7 @@ create, edit, publish, or delete projects.
 | Get one | `GET /api/v1/admin/projects/{id}` | Full row incl. `content`/`seo`/`links` jsonb. |
 | Create | `POST /api/v1/admin/projects` | Creates a **draft**. Validates slug format (`^[a-z0-9]+(-[a-z0-9]+)*$`), uniqueness, category existence, field lengths. |
 | Update | `PUT /api/v1/admin/projects/{id}` | Full update; `expectedVersion` enables optimistic concurrency (`version_conflict` → 409). Emits `project.updated` with changed field names. |
-| Patch | `PATCH /api/v1/admin/projects/{id}` | Partial update (same pipeline). |
+| Patch | `PATCH /api/v1/admin/projects/{id}` | **Truly partial** update — null fields are left unchanged. Same optimistic concurrency + audit + outbox pipeline. |
 | Delete | `DELETE /api/v1/admin/projects/{id}` | **Soft-delete** → `archived` (preserves audit/history). |
 | Publish | `POST /api/v1/admin/projects/{id}/publish` | Sets `published` + `published_at`, writes a `project_versions` snapshot, emits `project.published`. Idempotent. |
 | Unpublish | `POST /api/v1/admin/projects/{id}/unpublish` | Reverts to `draft`. |
@@ -41,6 +42,8 @@ create, edit, publish, or delete projects.
 | Versions | `GET /api/v1/admin/projects/{id}/versions` | Publish snapshots (metadata only). |
 | Restore | `POST /api/v1/admin/projects/{id}/versions/{n}/restore` | Rollback project fields from a snapshot. |
 | Audit | `GET /api/v1/admin/projects/audit?entityId=&limit=` | Append-only audit trail (all entity types). |
+| Preview token | `POST /api/v1/admin/projects/{id}/preview` | Create a 24h draft preview token (max 50 uses). Invalidates previous unused tokens. |
+| Demo stats | `GET /api/v1/admin/projects/{id}/demo-stats` | Demo session analytics: total/active/closed/blocked sessions, total queries, avg queries/session, last session time. |
 | Categories CRUD | `GET/POST/PUT/DELETE /api/v1/admin/categories` | Admin-managed taxonomy; delete blocked while in use. |
 | Media | `POST /api/v1/admin/media/upload`, `GET /api/v1/admin/media`, `DELETE /api/v1/admin/media/{id}` | ImageKit-hosted assets (folder `projects`): screenshots, demo images. Magic-byte content sniffing, 10 MB cap, soft-delete + remote cleanup. |
 
@@ -134,11 +137,12 @@ Schema `project`. All timestamps `timestamptz`; jsonb columns for flexible paylo
 
 | Table | Purpose | Key columns |
 |---|---|---|
-| `projects` | Showcase projects | `slug` (unique), `name`, `description`, `tags`, `category_id`, `tab` (int enum), `year`, `is_featured`, `icon_key`, `hue_from`/`hue_to`, `sort_order`, `status` (int enum: draft/published/archived), `published_at`, `content` jsonb, `seo` jsonb, `links` jsonb, `version` (optimistic concurrency), `created_by`/`updated_by` |
+| `projects` | Showcase projects | `slug` (unique), `name`, `description`, `tags`, `category_id`, `tab` (int enum), `year`, `is_featured`, `icon_key`, `hue_from`/`hue_to`, `sort_order`, `status` (int enum: draft/published/archived), `published_at`, `content` jsonb, `seo` jsonb, `links` jsonb, `demo` jsonb, `version` (optimistic concurrency), `created_by`/`updated_by` |
 | `project_categories` | Admin-managed taxonomy | `name` (unique), `icon_key`, `sort_order`, `is_active` |
 | `project_versions` | Publish snapshots | `project_id`, `version_number`, `snapshot` jsonb, `created_by`, `note` |
 | `project_audit_log` | Append-only audit | `entity_type`, `entity_id`, `action`, `actor_id`, `summary`, `details` jsonb, `ip_address` |
 | `demo_sessions` | Interactive demo tracking | `project_id`, `visitor_id`, `target_url`, `demo_type`, `query_count`, `status`, `ip_address`, `user_agent`, `created_at`/`last_active_at`/`closed_at` |
+| `preview_tokens` | Draft preview tokens | `project_id`, `token` (unique), `created_by`, `expires_at`, `used_at`, `use_count`, `max_uses` |
 | `media_assets` | ImageKit asset metadata | `owner_id` (admin), `file_name`, `content_type`, `file_size`, `imagekit_file_id` (unique), `url`, `thumbnail_url`, `folder`, `alt_text`, `is_active`, `deleted_at` |
 | `outbox_messages` | Transactional outbox | `event_id` (unique), `event_type`, `routing_key`, `broker='api'`, `source_service='project-service'`, `payload` jsonb, retry/ack fields |
 | `outbox_message_consumers` | Per-consumer ack | `outbox_message_id`, `consumer_id`, `processed_at` |
@@ -160,7 +164,30 @@ Schema `project`. All timestamps `timestamptz`; jsonb columns for flexible paylo
 }
 ```
 
-`seo` jsonb: `{ title?, description?, ogImage? }`. `links` jsonb: `{ repoUrl?, liveUrl?, demoUrl? }`.
+`seo` jsonb: `{ title?, description?, ogImage?, canonicalUrl?, keywords? }`. `links` jsonb: `{ repoUrl?, liveUrl?, demoUrl? }`.
+
+### `projects.demo` jsonb shape (typed demo config)
+
+```json
+{
+  "type": "none|embed|iframe|proxy_chat|mock",
+  "title": "Live Demo",
+  "description": "Try the live demo",
+  "url": "https://demo.example.com",
+  "chat": {
+    "placeholder": "Ask anything...",
+    "systemPrompt": "You are a helpful assistant...",
+    "maxTurns": 20,
+    "rateLimitPerSession": 60,
+    "endpoint": "https://api.example.com/chat",
+    "allowedOrigins": ["https://example.com"]
+  },
+  "fallbackMessage": "Demo temporarily unavailable. Please try again later."
+}
+```
+
+Validated on write by `ProjectJsonValidator` — rejects malformed JSON, invalid types,
+non-HTTPS URLs, out-of-range limits, and oversized strings.
 
 ---
 
@@ -170,6 +197,9 @@ Schema `project`. All timestamps `timestamptz`; jsonb columns for flexible paylo
 - **Admin writes** — `[Authorize(Policy = "Admin")]` on every `/api/v1/admin/*` endpoint;
   `AdminOnlyHandler` double-checks `IAuthContext.IsAdmin` (JWT `type`/`role` claim).
 - **Optimistic concurrency** — `version` column + `expectedVersion` on update; mismatch → 409.
+- **Slug immutability** — published projects cannot change `slug` (breaks SEO/links/prev-next).
+- **JSONB validation** — `content`/`seo`/`links`/`demo` jsonb fields are schema-validated on write
+  (`ProjectJsonValidator`): rejects malformed JSON, invalid types, non-HTTPS URLs, out-of-range limits.
 - **Soft deletes** — projects archive, media soft-deletes; nothing is hard-deleted except empty categories.
 - **Audit** — every mutation writes `project_audit_log` (actor, action, summary, field diff, IP) inside the same transaction.
 - **Rate limiting** — `RateLimitingMiddleware`: `/api/v1/admin` 30/min, `/api/v1/projects/*` 30/min,
@@ -179,6 +209,8 @@ Schema `project`. All timestamps `timestamptz`; jsonb columns for flexible paylo
 - **SSRF guard** (`DemoService.ValidateTargetUrlAsync`) — demo proxy targets must be
   `https://`, no userinfo, no private/loopback/link-local/CGNAT IPs (DNS-resolved),
   optional `DEMO_ALLOWED_DOMAINS` allowlist.
+- **Captcha** — demo session creation optionally requires a captcha token
+  (Cloudflare Turnstile / hCaptcha) when `DEMO_CAPTCHA_SECRET` is set.
 - **Inter-service auth** — per-consumer `X-Api-Key` (`INTER_SERVICE_API_KEY_<SERVICE>`)
   with fixed-time comparison; consumer identity is cryptographically bound.
 - **Upload safety** — ImageKit uploads sniff magic bytes vs declared content-type,
@@ -196,7 +228,9 @@ Portfolio.Resilience policies (outbound HTTP only — never own-DB queries):
 |---|---|---|---|---|---|
 | `neon-database` | DB startup verifier | 10× exp backoff | 5 fail / 30s | 15s | — |
 | `imagekit-api` | ImageKit upload/delete | 3× 200ms | 5 / 30s | 30s | — |
-| `demo-proxy-api` | Demo query proxy | 2× 300ms | 3 / 60s | 15s | 20 concurrent |
+| `demo-proxy-api` | Demo query proxy | 2× 300ms | 3 / 60s | **8s** | 20 concurrent |
+| `media-cdn-api` | Media/CDN fetch | 1× 200ms | 3 / 30s | 3s | — |
+| `facet-cache-api` | Facet cache warm | 1× 100ms | 5 / 60s | 5s | — |
 
 Database access uses EF Core `EnableRetryOnFailure` + `ExecuteInResilientTransactionAsync`
 for all multi-write operations (domain change + audit + outbox in one transaction).
@@ -215,6 +249,7 @@ See `ProjectService.API/.env.example`. Key variables:
 | `INTER_SERVICE_API_KEY_<SVC>` | Per-consumer keys; `INTER_SERVICE_API_KEY_PROJECT` is what activity-service presents when polling this service's outbox |
 | `IMAGEKIT_PRIVATE_KEY` / `IMAGEKIT_FOLDER` | Media uploads (folder `projects`) |
 | `DEMO_ALLOWED_DOMAINS` | Optional comma-separated allowlist for demo proxy targets |
+| `DEMO_CAPTCHA_SECRET` | Captcha secret for demo session start (Turnstile/hCaptcha); empty = disabled |
 | `REDIS_*` | Optional Redis for cache + rate limiting (falls back to in-memory) |
 | `CORS_ALLOWED_ORIGINS` / `EXTERNAL_CORS_ALLOWED_ORIGINS` | Browser origins |
 | `ENABLE_SWAGGER` / `SWAGGER_ADMIN_*` | Gated Swagger UI (basic auth) |

@@ -93,11 +93,19 @@ public sealed class Project
     /// </summary>
     public string? Content { get; set; }
 
-    /// <summary>SEO overrides: { title?, description?, ogImage? }.</summary>
+    /// <summary>SEO overrides: { title?, description?, ogImage?, canonicalUrl?, keywords? }.</summary>
     public string? Seo { get; set; }
 
     /// <summary>External links: { repoUrl?, liveUrl?, demoUrl? }.</summary>
     public string? Links { get; set; }
+
+    /// <summary>
+    /// Typed demo configuration as jsonb:
+    /// { type: "none"|"embed"|"iframe"|"proxy_chat", title?, description?, url?,
+    ///   chat?: { placeholder, systemPrompt, maxTurns, rateLimitPerSession, endpoint, allowedOrigins? },
+    ///   fallbackMessage? }
+    /// </summary>
+    public string? Demo { get; set; }
 
     /// <summary>Optimistic-concurrency counter; incremented on every update.</summary>
     public int Version { get; set; } = 1;

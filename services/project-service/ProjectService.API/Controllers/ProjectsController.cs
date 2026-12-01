@@ -63,4 +63,15 @@ public sealed class ProjectsController : ControllerBase
         if (detail is null) return NotFound(new { error = "project_not_found" });
         return Ok(detail);
     }
+
+    /// <summary>GET /api/v1/projects/preview/{token} — view a draft project via preview token.</summary>
+    [HttpGet("preview/{token}")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> Preview(string token, CancellationToken ct)
+    {
+        var detail = await _queries.GetByPreviewTokenAsync(token, ct);
+        if (detail is null) return NotFound(new { error = "preview_token_invalid_or_expired" });
+        return Ok(detail);
+    }
 }

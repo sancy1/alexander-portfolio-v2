@@ -32,6 +32,7 @@ public sealed class ProjectConfiguration : IEntityTypeConfiguration<Project>
         b.Property(p => p.Content).HasColumnName("content").HasColumnType("jsonb");
         b.Property(p => p.Seo).HasColumnName("seo").HasColumnType("jsonb");
         b.Property(p => p.Links).HasColumnName("links").HasColumnType("jsonb");
+        b.Property(p => p.Demo).HasColumnName("demo").HasColumnType("jsonb");
         b.Property(p => p.Version).HasColumnName("version").IsRequired();
         b.Property(p => p.CreatedBy).HasColumnName("created_by").IsRequired();
         b.Property(p => p.UpdatedBy).HasColumnName("updated_by");

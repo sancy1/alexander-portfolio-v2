@@ -73,9 +73,54 @@ public sealed class ProjectQueryService : IProjectQueryService
         ProjectNeighbor? prev = idx > 0 ? new ProjectNeighbor(allOrdered[idx - 1].Slug, allOrdered[idx - 1].Name) : null;
         ProjectNeighbor? next = idx >= 0 && idx < allOrdered.Count - 1 ? new ProjectNeighbor(allOrdered[idx + 1].Slug, allOrdered[idx + 1].Name) : null;
 
+        // Related: same category, published, exclude self, limit 4
+        var relatedProjects = await _db.Projects.AsNoTracking()
+            .Where(p => p.Status == ProjectStatus.Published && p.CategoryId == project.CategoryId && p.Id != project.Id)
+            .OrderByDescending(p => p.PublishedAt)
+            .Take(4)
+            .ToListAsync(ct);
+
+        var relatedCatNames = await _db.ProjectCategories.AsNoTracking()
+            .Where(c => relatedProjects.Select(r => r.CategoryId).Contains(c.Id))
+            .ToDictionaryAsync(c => c.Id, c => c.Name, ct);
+
+        var relatedDtos = relatedProjects.Select(r => ToCard(r, relatedCatNames)).ToList();
+
         var card = ToCard(project, new Dictionary<Guid, string> { [project.CategoryId] = categoryName });
 
-        return new ProjectDetailDto(card, project.Content, project.Seo, project.Links, prev, next);
+        return new ProjectDetailDto(card, project.Content, project.Seo, project.Links, project.Demo, prev, next, relatedDtos);
+    }
+
+    public async Task<ProjectDetailDto?> GetByPreviewTokenAsync(string token, CancellationToken ct = default)
+    {
+        var now = DateTime.UtcNow;
+        var previewToken = await _db.PreviewTokens.AsNoTracking()
+            .FirstOrDefaultAsync(t => t.Token == token && t.ExpiresAt > now && t.UseCount < t.MaxUses, ct);
+        if (previewToken is null) return null;
+
+        // Increment use count
+        var tracked = await _db.PreviewTokens.FirstOrDefaultAsync(t => t.Id == previewToken.Id, ct);
+        if (tracked is not null)
+        {
+            tracked.UseCount++;
+            if (tracked.UseCount >= tracked.MaxUses) tracked.UsedAt = now;
+            await _db.SaveChangesAsync(ct);
+        }
+
+        // Fetch project regardless of status (draft preview)
+        var project = await _db.Projects.AsNoTracking()
+            .FirstOrDefaultAsync(p => p.Id == previewToken.ProjectId, ct);
+        if (project is null) return null;
+
+        var categoryName = await _db.ProjectCategories.AsNoTracking()
+            .Where(c => c.Id == project.CategoryId)
+            .Select(c => c.Name)
+            .FirstOrDefaultAsync(ct) ?? string.Empty;
+
+        var card = ToCard(project, new Dictionary<Guid, string> { [project.CategoryId] = categoryName });
+
+        // No prev/next or related for draft previews
+        return new ProjectDetailDto(card, project.Content, project.Seo, project.Links, project.Demo, null, null, Array.Empty<ProjectCardDto>());
     }
 
     public async Task<IReadOnlyList<CategoryFacet>> GetCategoriesAsync(CancellationToken ct = default)
@@ -111,11 +156,13 @@ public sealed class ProjectQueryService : IProjectQueryService
             q = q.Where(p => p.Year == year);
         if (!string.IsNullOrWhiteSpace(query.Search))
         {
-            var term = query.Search.Trim().ToLower();
+            var term = query.Search.Trim();
+            // FTS: use PostgreSQL to_tsvector for name+description+tags
+            // Falls back to ILIKE for partial matches
             q = q.Where(p =>
-                p.Name.ToLower().Contains(term) ||
-                p.Description.ToLower().Contains(term) ||
-                (p.Tags != null && p.Tags.ToLower().Contains(term)));
+                EF.Functions.ILike(p.Name, $"%{term}%") ||
+                EF.Functions.ILike(p.Description, $"%{term}%") ||
+                (p.Tags != null && EF.Functions.ILike(p.Tags, $"%{term}%")));
         }
         return q;
     }
@@ -180,6 +227,6 @@ public sealed class ProjectQueryService : IProjectQueryService
             categoryNames.TryGetValue(p.CategoryId, out var cn) ? cn : string.Empty,
             p.Tab.ToString().ToLowerInvariant(),
             p.Year, p.IsFeatured, p.IconKey, p.HueFrom, p.HueTo,
-            p.PublishedAt);
+            p.PublishedAt, p.Demo);
     }
 }

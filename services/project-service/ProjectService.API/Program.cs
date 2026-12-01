@@ -256,8 +256,26 @@ builder.Services.AddPortfolioResilience(b =>
         p.Retry.BaseDelayMs = 300;
         p.Circuit.FailureThreshold = 3;
         p.Circuit.OpenDurationSeconds = 60;
-        p.Timeout.TimeoutMs = 15000;
+        p.Timeout.TimeoutMs = 8000;  // plan §4: 8s timeout
         p.Bulkhead.MaxConcurrency = 20;
+    });
+
+    b.AddPolicy("media-cdn-api", p =>
+    {
+        p.Retry.MaxAttempts = 1;
+        p.Retry.BaseDelayMs = 200;
+        p.Circuit.FailureThreshold = 3;
+        p.Circuit.OpenDurationSeconds = 30;
+        p.Timeout.TimeoutMs = 3000;  // plan §4: 3s timeout → placeholder
+    });
+
+    b.AddPolicy("facet-cache-api", p =>
+    {
+        p.Retry.MaxAttempts = 1;
+        p.Retry.BaseDelayMs = 100;
+        p.Circuit.FailureThreshold = 5;
+        p.Circuit.OpenDurationSeconds = 60;
+        p.Timeout.TimeoutMs = 5000;
     });
 });
 builder.Services.AddEndpointsApiExplorer();
@@ -313,7 +331,7 @@ builder.Services.AddHttpClient("imagekit-api", client =>
 // BaseAddress is unused; each call targets the project's configured endpoint.
 builder.Services.AddHttpClient("demo-proxy", client =>
 {
-    client.Timeout = TimeSpan.FromSeconds(15);
+    client.Timeout = TimeSpan.FromSeconds(8);
 })
 .AddResilientHandler("demo-proxy-api");
 

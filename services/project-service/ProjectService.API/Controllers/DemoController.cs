@@ -32,7 +32,7 @@ public sealed class DemoController : ControllerBase
     {
         var ip = HttpContext.Connection.RemoteIpAddress?.ToString();
         var ua = Request.Headers.UserAgent.ToString();
-        var result = await _demo.CreateSessionAsync(slug, req.VisitorId, ip, ua, ct);
+        var result = await _demo.CreateSessionAsync(slug, req.VisitorId, req.CaptchaToken, ip, ua, ct);
         if (!result.Success)
             return result.Error switch
             {
@@ -67,7 +67,7 @@ public sealed class DemoController : ControllerBase
                 "rate_limited" => StatusCode(StatusCodes.Status429TooManyRequests, new { error = result.Error }),
                 _ => BadRequest(new { error = result.Error }),
             };
-        return Ok(new { response = result.Response, statusCode = result.StatusCode });
+        return Ok(new { reply = result.Reply, citations = result.Citations, fallback = result.Fallback, statusCode = result.StatusCode });
     }
 
     /// <summary>POST /api/v1/projects/{slug}/demo/close — close a demo session.</summary>

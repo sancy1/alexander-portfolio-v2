@@ -88,6 +88,7 @@ public sealed class ProjectAdminService : IProjectAdminService
             Content = req.Content,
             Seo = req.Seo,
             Links = req.Links,
+            Demo = req.Demo,
             Version = 1,
             CreatedBy = actorId,
             CreatedAt = DateTime.UtcNow,
@@ -137,6 +138,7 @@ public sealed class ProjectAdminService : IProjectAdminService
         Set("content", project.Content, req.Content, v => project.Content = v);
         Set("seo", project.Seo, req.Seo, v => project.Seo = v);
         Set("links", project.Links, req.Links, v => project.Links = v);
+        Set("demo", project.Demo, req.Demo, v => project.Demo = v);
 
         if (changed.Count == 0)
             return new AdminMutationResult(true, null, project.Id);
@@ -157,6 +159,144 @@ public sealed class ProjectAdminService : IProjectAdminService
         }, ct);
 
         return new AdminMutationResult(true, null, project.Id);
+    }
+
+    public async Task<AdminMutationResult> PatchAsync(Guid id, ProjectPatchRequest req, Guid actorId, string? ip, CancellationToken ct = default)
+    {
+        var project = await _db.Projects.FirstOrDefaultAsync(p => p.Id == id, ct);
+        if (project is null) return new AdminMutationResult(false, "not_found");
+
+        if (req.ExpectedVersion is { } expected && expected != project.Version)
+            return new AdminMutationResult(false, "version_conflict");
+
+        var changed = new List<string>();
+        void SetIf<T>(string field, T? next, T current, Action<T> apply) where T : struct
+        {
+            if (next.HasValue && !EqualityComparer<T>.Default.Equals(current, next.Value))
+            { changed.Add(field); apply(next.Value); }
+        }
+        void SetIfRef<T>(string field, T? next, T current, Action<T> apply) where T : class
+        {
+            if (next is not null && !EqualityComparer<T>.Default.Equals(current, next))
+            { changed.Add(field); apply(next); }
+        }
+
+        // Slug: validate format + immutability if changed
+        if (req.Slug is not null)
+        {
+            var newSlug = req.Slug.Trim().ToLowerInvariant();
+            if (project.Status == ProjectStatus.Published && !string.Equals(project.Slug, newSlug, StringComparison.OrdinalIgnoreCase))
+                return new AdminMutationResult(false, "slug_immutable_after_publish");
+            if (!System.Text.RegularExpressions.Regex.IsMatch(newSlug, "^[a-z0-9]+(?:-[a-z0-9]+)*$"))
+                return new AdminMutationResult(false, "invalid_slug_format");
+            if (await _db.Projects.AnyAsync(p => p.Slug == newSlug && p.Id != id, ct))
+                return new AdminMutationResult(false, "slug_taken");
+            if (!string.Equals(project.Slug, newSlug, StringComparison.OrdinalIgnoreCase))
+            { changed.Add("slug"); project.Slug = newSlug; }
+        }
+
+        SetIfRef("name", req.Name is not null ? req.Name.Trim() : null, project.Name, v => project.Name = v);
+        SetIfRef("description", req.Description is not null ? req.Description.Trim() : null, project.Description, v => project.Description = v);
+        SetIfRef("tags", req.Tags, project.Tags ?? string.Empty, v => project.Tags = v);
+        if (req.CategoryId is { } catId)
+        {
+            if (!await _db.ProjectCategories.AnyAsync(c => c.Id == catId && c.IsActive, ct))
+                return new AdminMutationResult(false, "category_not_found");
+            if (project.CategoryId != catId) { changed.Add("categoryId"); project.CategoryId = catId; }
+        }
+        if (req.Tab is { } tab) { if (project.Tab != tab) { changed.Add("tab"); project.Tab = tab; } }
+        if (req.Year is { } yr) { if (project.Year != yr) { changed.Add("year"); project.Year = yr; } }
+        if (req.IsFeatured is { } feat) { if (project.IsFeatured != feat) { changed.Add("isFeatured"); project.IsFeatured = feat; } }
+        SetIfRef("iconKey", req.IconKey is not null ? req.IconKey.Trim() : null, project.IconKey, v => project.IconKey = v);
+        SetIfRef("hueFrom", req.HueFrom is not null ? req.HueFrom.Trim() : null, project.HueFrom, v => project.HueFrom = v);
+        SetIfRef("hueTo", req.HueTo is not null ? req.HueTo.Trim() : null, project.HueTo, v => project.HueTo = v);
+        if (req.SortOrder is { } so) { if (project.SortOrder != so) { changed.Add("sortOrder"); project.SortOrder = so; } }
+        SetIfRef("content", req.Content, project.Content ?? string.Empty, v => project.Content = v);
+        SetIfRef("seo", req.Seo, project.Seo ?? string.Empty, v => project.Seo = v);
+        SetIfRef("links", req.Links, project.Links ?? string.Empty, v => project.Links = v);
+        SetIfRef("demo", req.Demo, project.Demo ?? string.Empty, v => project.Demo = v);
+
+        // Validate JSONB fields that were provided
+        if (ProjectJsonValidator.ValidateAll(req.Content, req.Seo, req.Links, req.Demo) is { } jsonErr)
+            return new AdminMutationResult(false, jsonErr);
+
+        if (changed.Count == 0)
+            return new AdminMutationResult(true, null, project.Id);
+
+        project.UpdatedBy = actorId;
+        project.UpdatedAt = DateTime.UtcNow;
+        project.Version++;
+
+        var changedFields = changed.ToArray();
+        await _db.Database.ExecuteInResilientTransactionAsync(async () =>
+        {
+            WriteAudit("project", project.Id, "updated", actorId,
+                $"Patched project '{project.Slug}' ({string.Join(", ", changedFields)})", ip, ct,
+                details: JsonSerializer.Serialize(new { fields = changedFields, method = "patch" }, JsonOpts));
+            await _outbox.EmitAsync(actorId, "admin", "project.updated", "project.updated",
+                new { projectId = project.Id, slug = project.Slug, fields = changedFields, method = "patch" }, ct: ct);
+            await _db.SaveChangesAsync(ct);
+        }, ct);
+
+        return new AdminMutationResult(true, null, project.Id);
+    }
+
+    public async Task<PreviewTokenResult> CreatePreviewTokenAsync(Guid id, Guid actorId, CancellationToken ct = default)
+    {
+        var project = await _db.Projects.AsNoTracking().FirstOrDefaultAsync(p => p.Id == id, ct);
+        if (project is null) return new PreviewTokenResult(false, "not_found");
+
+        // Invalidate previous unused tokens for this project
+        var now = DateTime.UtcNow;
+        var oldTokens = await _db.PreviewTokens
+            .Where(t => t.ProjectId == id && t.UsedAt == null && t.ExpiresAt > now)
+            .ToListAsync(ct);
+        foreach (var t in oldTokens) t.ExpiresAt = now; // expire immediately
+
+        var tokenBytes = System.Security.Cryptography.RandomNumberGenerator.GetBytes(32);
+        var token = Convert.ToBase64String(tokenBytes)
+            .Replace('+', '-').Replace('/', '_').TrimEnd('=');
+
+        var expiresAt = now.AddHours(24);
+        var previewToken = new PreviewToken
+        {
+            Id = Guid.NewGuid(),
+            ProjectId = id,
+            Token = token,
+            CreatedBy = actorId,
+            ExpiresAt = expiresAt,
+            MaxUses = 50,
+            CreatedAt = now,
+        };
+
+        _db.PreviewTokens.Add(previewToken);
+        await _db.SaveChangesAsync(ct);
+
+        WriteAudit("project", id, "preview_token_created", actorId,
+            $"Created preview token for '{project.Slug}'", null, ct);
+        await _db.SaveChangesAsync(ct);
+
+        return new PreviewTokenResult(true, null, token, expiresAt);
+    }
+
+    public async Task<DemoStatsResult?> GetDemoStatsAsync(Guid id, CancellationToken ct = default)
+    {
+        var project = await _db.Projects.AsNoTracking().FirstOrDefaultAsync(p => p.Id == id, ct);
+        if (project is null) return null;
+
+        var sessions = await _db.DemoSessions.AsNoTracking()
+            .Where(s => s.ProjectId == id)
+            .ToListAsync(ct);
+
+        var total = sessions.Count;
+        var active = sessions.Count(s => s.Status == DemoSessionStatus.Active);
+        var closed = sessions.Count(s => s.Status == DemoSessionStatus.Closed);
+        var blocked = sessions.Count(s => s.Status == DemoSessionStatus.Blocked);
+        var totalQueries = sessions.Sum(s => s.QueryCount);
+        var avgQueries = total > 0 ? (double)totalQueries / total : 0;
+        var lastSession = sessions.Count > 0 ? sessions.Max(s => s.CreatedAt) : (DateTime?)null;
+
+        return new DemoStatsResult(id, total, active, closed, blocked, totalQueries, avgQueries, lastSession);
     }
 
     public async Task<AdminMutationResult> DeleteAsync(Guid id, Guid actorId, string? ip, CancellationToken ct = default)
@@ -366,12 +506,31 @@ public sealed class ProjectAdminService : IProjectAdminService
         if (string.IsNullOrWhiteSpace(req.HueTo) || req.HueTo.Length > 20)
             return "invalid_hue_to";
 
+        // Slug immutability: published projects cannot change slug (breaks SEO/links).
+        if (excludeId is { } eid)
+        {
+            var existing = await _db.Projects.AsNoTracking()
+                .Where(p => p.Id == eid)
+                .Select(p => new { p.Status, p.Slug })
+                .FirstOrDefaultAsync(ct);
+            if (existing is not null && existing.Status == ProjectStatus.Published)
+            {
+                var newSlug = req.Slug.Trim().ToLowerInvariant();
+                if (!string.Equals(existing.Slug, newSlug, StringComparison.OrdinalIgnoreCase))
+                    return "slug_immutable_after_publish";
+            }
+        }
+
         var slug = req.Slug.Trim().ToLowerInvariant();
         var slugExists = await _db.Projects.AnyAsync(p => p.Slug == slug && p.Id != excludeId, ct);
         if (slugExists) return "slug_taken";
 
         var catExists = await _db.ProjectCategories.AnyAsync(c => c.Id == req.CategoryId && c.IsActive, ct);
         if (!catExists) return "category_not_found";
+
+        // JSONB schema validation (plan §9: Zod-equivalent on write)
+        if (ProjectJsonValidator.ValidateAll(req.Content, req.Seo, req.Links, req.Demo) is { } jsonErr)
+            return jsonErr;
 
         return null;
     }

@@ -7,6 +7,9 @@ public sealed class DemoSessionRequest
 {
     /// <summary>Client-generated anonymous visitor id (UUID recommended).</summary>
     public string VisitorId { get; set; } = string.Empty;
+
+    /// <summary>Captcha token (Cloudflare Turnstile / hCaptcha) — required if DEMO_CAPTCHA_SECRET is set.</summary>
+    public string? CaptchaToken { get; set; }
 }
 
 public sealed class DemoQueryRequest

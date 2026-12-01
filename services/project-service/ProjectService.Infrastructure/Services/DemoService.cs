@@ -1,9 +1,10 @@
 // File: ProjectService.Infrastructure/Services/DemoService.cs
 // layer:    Infrastructure / Services
 // purpose:  Interactive demo engine — session lifecycle + proxied demo queries.
-//           SSRF guard on outbound calls, per-visitor rate limiting, and the
-//           "demo-proxy-api" Portfolio.Resilience policy chain on all upstream
-//           HTTP (timeout → retry → circuit breaker → bulkhead → fallback).
+//           SSRF guard on outbound calls, per-visitor rate limiting, captcha
+//           verification, and the "demo-proxy-api" Portfolio.Resilience policy
+//           chain on all upstream HTTP (timeout → retry → circuit breaker →
+//           bulkhead → fallback).
 
 using System.Net;
 using System.Net.Sockets;
@@ -46,10 +47,21 @@ public sealed class DemoService : IDemoService
     }
 
     public async Task<DemoSessionResult> CreateSessionAsync(
-        string slug, string visitorId, string? ip, string? userAgent, CancellationToken ct = default)
+        string slug, string visitorId, string? captchaToken, string? ip, string? userAgent, CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(visitorId) || visitorId.Length > 100)
             return new DemoSessionResult(false, "invalid_visitor_id");
+
+        // Captcha verification (if configured)
+        var captchaSecret = Environment.GetEnvironmentVariable("DEMO_CAPTCHA_SECRET");
+        if (!string.IsNullOrWhiteSpace(captchaSecret))
+        {
+            if (string.IsNullOrWhiteSpace(captchaToken))
+                return new DemoSessionResult(false, "captcha_required");
+            var captchaValid = await VerifyCaptchaAsync(captchaToken, ip, ct);
+            if (!captchaValid)
+                return new DemoSessionResult(false, "captcha_invalid");
+        }
 
         // Rate limit session creation per visitor + IP.
         var rlKey = $"{visitorId}|{ip ?? "unknown"}";
@@ -60,7 +72,7 @@ public sealed class DemoService : IDemoService
             .FirstOrDefaultAsync(p => p.Slug == slug && p.Status == ProjectStatus.Published, ct);
         if (project is null) return new DemoSessionResult(false, "project_not_found");
 
-        var (demoType, targetUrl, error) = ParseDemoConfig(project.Content);
+        var (demoType, targetUrl, fallbackMessage, error) = ParseDemoConfig(project.Demo);
         if (error is not null) return new DemoSessionResult(false, error);
 
         // SSRF guard for proxy_chat targets.
@@ -152,10 +164,12 @@ public sealed class DemoService : IDemoService
         session.QueryCount++;
         session.LastActiveAt = DateTime.UtcNow;
 
-        var result = session.DemoType switch
+        var (demoType, _, fallbackMessage, _) = ParseDemoConfig(project.Demo);
+
+        var result = demoType switch
         {
-            "mock" => new DemoQueryResult(true, null, MockResponse(project.Name, query), 200),
-            "proxy_chat" => await ProxyQueryAsync(session.TargetUrl!, query, ct),
+            "mock" => new DemoQueryResult(true, null, MockReply(project.Name, query), null, false, 200),
+            "proxy_chat" => await ProxyQueryAsync(session.TargetUrl!, query, fallbackMessage, ct),
             _ => new DemoQueryResult(false, "demo_not_queryable"),
         };
 
@@ -177,55 +191,53 @@ public sealed class DemoService : IDemoService
     // ---- internals ----------------------------------------------------------
 
     /// <summary>
-    /// Extract demo config from project.Content jsonb.
-    /// Expected shape: { liveDemo: { type, url, config }, tryIt: { enabled, endpoint } }
-    /// Returns (demoType, targetUrl, error).
+    /// Extract demo config from project.Demo jsonb.
+    /// Expected shape: { type, title?, description?, url?,
+    ///   chat?: { placeholder, systemPrompt, maxTurns, rateLimitPerSession, endpoint, allowedOrigins? },
+    ///   fallbackMessage? }
+    /// Returns (demoType, targetUrl, fallbackMessage, error).
     /// </summary>
-    private static (string DemoType, string? TargetUrl, string? Error) ParseDemoConfig(string? content)
+    private static (string DemoType, string? TargetUrl, string? FallbackMessage, string? Error) ParseDemoConfig(string? demo)
     {
-        if (string.IsNullOrWhiteSpace(content))
-            return ("none", null, null);
+        if (string.IsNullOrWhiteSpace(demo))
+            return ("none", null, null, null);
 
         try
         {
-            using var doc = JsonDocument.Parse(content);
+            using var doc = JsonDocument.Parse(demo);
             var root = doc.RootElement;
 
-            // Prefer tryIt.endpoint for queryable demos; fall back to liveDemo.
-            string? demoType = null;
-            string? targetUrl = null;
+            if (!root.TryGetProperty("type", out var typeProp) || typeProp.ValueKind != JsonValueKind.String)
+                return ("none", null, null, null);
 
-            if (root.TryGetProperty("tryIt", out var tryIt) && tryIt.ValueKind == JsonValueKind.Object)
-            {
-                if (tryIt.TryGetProperty("enabled", out var en) && en.ValueKind == JsonValueKind.False)
-                    return ("none", null, null);
-                if (tryIt.TryGetProperty("endpoint", out var ep) && ep.ValueKind == JsonValueKind.String)
-                    targetUrl = ep.GetString();
-                if (tryIt.TryGetProperty("type", out var tt) && tt.ValueKind == JsonValueKind.String)
-                    demoType = tt.GetString();
-            }
-
-            if (root.TryGetProperty("liveDemo", out var liveDemo) && liveDemo.ValueKind == JsonValueKind.Object)
-            {
-                if (demoType is null && liveDemo.TryGetProperty("type", out var lt) && lt.ValueKind == JsonValueKind.String)
-                    demoType = lt.GetString();
-                if (targetUrl is null && liveDemo.TryGetProperty("url", out var lu) && lu.ValueKind == JsonValueKind.String)
-                    targetUrl = lu.GetString();
-            }
-
-            demoType = (demoType ?? "none").ToLowerInvariant();
+            var demoType = typeProp.GetString()?.ToLowerInvariant() ?? "none";
             if (demoType is not ("none" or "embed" or "iframe" or "proxy_chat" or "mock"))
                 demoType = "none";
 
-            // proxy_chat requires a target; embed/iframe/mock don't proxy server-side.
-            if (demoType == "proxy_chat" && string.IsNullOrWhiteSpace(targetUrl))
-                return ("none", null, "demo_no_target");
+            string? targetUrl = null;
+            string? fallbackMessage = null;
 
-            return (demoType, targetUrl, null);
+            // URL: prefer chat.endpoint for proxy_chat, fall back to url
+            if (root.TryGetProperty("chat", out var chat) && chat.ValueKind == JsonValueKind.Object)
+            {
+                if (chat.TryGetProperty("endpoint", out var ep) && ep.ValueKind == JsonValueKind.String)
+                    targetUrl = ep.GetString();
+            }
+            if (targetUrl is null && root.TryGetProperty("url", out var urlProp) && urlProp.ValueKind == JsonValueKind.String)
+                targetUrl = urlProp.GetString();
+
+            if (root.TryGetProperty("fallbackMessage", out var fm) && fm.ValueKind == JsonValueKind.String)
+                fallbackMessage = fm.GetString();
+
+            // proxy_chat requires a target
+            if (demoType == "proxy_chat" && string.IsNullOrWhiteSpace(targetUrl))
+                return ("none", null, null, "demo_no_target");
+
+            return (demoType, targetUrl, fallbackMessage, null);
         }
         catch (JsonException)
         {
-            return ("none", null, null);
+            return ("none", null, null, null);
         }
     }
 
@@ -291,8 +303,33 @@ public sealed class DemoService : IDemoService
         return true; // unknown family → deny
     }
 
+    /// <summary>Verify captcha token with the configured provider (Turnstile/hCaptcha).</summary>
+    private async Task<bool> VerifyCaptchaAsync(string token, string? ip, CancellationToken ct)
+    {
+        var secret = Environment.GetEnvironmentVariable("DEMO_CAPTCHA_SECRET");
+        if (string.IsNullOrWhiteSpace(secret)) return true; // not configured = skip
+
+        try
+        {
+            var client = _httpClientFactory.CreateClient("demo-proxy");
+            var payload = JsonSerializer.Serialize(new { secret, response = token, remoteip = ip }, JsonOpts);
+            using var content = new StringContent(payload, Encoding.UTF8, "application/json");
+            using var response = await client.PostAsync("https://challenges.cloudflare.com/turnstile/v0/siteverify", content, ct);
+            if (!response.IsSuccessStatusCode) return false;
+
+            var body = await response.Content.ReadAsStringAsync(ct);
+            using var doc = JsonDocument.Parse(body);
+            return doc.RootElement.TryGetProperty("success", out var s) && s.GetBoolean();
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Captcha verification failed");
+            return false;
+        }
+    }
+
     /// <summary>Forward the query to the project's demo endpoint via the resilient HttpClient.</summary>
-    private async Task<DemoQueryResult> ProxyQueryAsync(string targetUrl, string query, CancellationToken ct)
+    private async Task<DemoQueryResult> ProxyQueryAsync(string targetUrl, string query, string? fallbackMessage, CancellationToken ct)
     {
         try
         {
@@ -305,23 +342,52 @@ public sealed class DemoService : IDemoService
             if (body.Length > MaxResponseBytes)
                 body = body[..MaxResponseBytes];
 
-            return new DemoQueryResult(response.IsSuccessStatusCode, null, body, (int)response.StatusCode);
+            // Try to parse upstream response for reply/citations
+            string? reply = null;
+            IReadOnlyList<string>? citations = null;
+            try
+            {
+                using var doc = JsonDocument.Parse(body);
+                var root = doc.RootElement;
+                if (root.TryGetProperty("reply", out var r) && r.ValueKind == JsonValueKind.String)
+                    reply = r.GetString();
+                else if (root.TryGetProperty("response", out var resp) && resp.ValueKind == JsonValueKind.String)
+                    reply = resp.GetString();
+                else if (root.TryGetProperty("message", out var msg) && msg.ValueKind == JsonValueKind.String)
+                    reply = msg.GetString();
+                else
+                    reply = body; // raw fallback
+
+                if (root.TryGetProperty("citations", out var cits) && cits.ValueKind == JsonValueKind.Array)
+                    citations = cits.EnumerateArray()
+                        .Where(x => x.ValueKind == JsonValueKind.String)
+                        .Select(x => x.GetString()!)
+                        .ToList();
+            }
+            catch (JsonException)
+            {
+                reply = body; // non-JSON response
+            }
+
+            return new DemoQueryResult(response.IsSuccessStatusCode, null, reply, citations, false, (int)response.StatusCode);
         }
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "Demo proxy call failed for {Url}", targetUrl);
+            // Fallback: return fallbackMessage if configured
+            if (!string.IsNullOrWhiteSpace(fallbackMessage))
+                return new DemoQueryResult(true, null, fallbackMessage, null, true, 200);
             return new DemoQueryResult(false, "upstream_error");
         }
     }
 
-    private static string MockResponse(string projectName, string query)
+    private static string MockReply(string projectName, string query)
     {
         return JsonSerializer.Serialize(new
         {
-            type = "mock",
-            project = projectName,
+            reply = $"This is a demo response for '{projectName}'. In production, this would be handled by the project's live backend.",
+            citations = Array.Empty<string>(),
             query,
-            response = $"This is a demo response for '{projectName}'. In production, this would be handled by the project's live backend.",
             timestamp = DateTime.UtcNow,
         }, JsonOpts);
     }

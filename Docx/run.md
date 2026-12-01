@@ -208,6 +208,41 @@ Notes:
 
 ---
 
+
+## Project Service (.NET) — port `5296`
+
+```powershell
+cd services\project-service
+
+# Option A — from service root
+dotnet run --project ProjectService.API
+
+# Option B — from project dir
+cd ProjectService.API
+dotnet run
+```
+
+| Check | Command |
+|---|---|
+| Health | `curl http://localhost:5296/api/v1/health` |
+| Ping | `curl http://localhost:5296/api/v1/health/ping` |
+| Swagger UI | http://localhost:5296/swagger (basic auth, when `ENABLE_SWAGGER=true`) |
+| ApiPilot OpenAPI | `curl http://localhost:5296/openapi/v1.json` (only when `ENABLE_SWAGGER=true`) |
+| Public listing | `curl "http://localhost:5296/api/v1/projects?tab=all&sort=latest&page=1&limit=6"` |
+| Project detail | `curl http://localhost:5296/api/v1/projects/ai-weather-rag` |
+| Categories | `curl http://localhost:5296/api/v1/projects/categories` |
+| Admin list (Admin JWT) | `curl -H "Authorization: Bearer <jwt>" http://localhost:5296/api/v1/admin/projects` |
+| Outbox pending | `curl -H "X-Api-Key: <INTER_SERVICE_API_KEY_PROJECT>" "http://localhost:5296/api/v1/outbox/pending?consumer=activity-service&limit=5"` |
+
+Notes:
+- `.env` lives in `ProjectService.API/` — schema `project` via EF default schema.
+- Public reads (`/api/v1/projects*`) are anonymous; all `/api/v1/admin/*` require Admin JWT.
+- Demo endpoints (`/api/v1/projects/{slug}/demo/*`) are anonymous, rate-limited, SSRF-guarded.
+- Outbox events `project.*` are polled by activity-service every 5s as consumer `activity-service`.
+- EF migrations: `dotnet ef database update --project ProjectService.Infrastructure --startup-project ProjectService.API`
+  (run from `services\project-service`; `dotnet-ef` is a repo-local tool).
+
+---
 ## Port Map
 
 | Service | Port | Health Path |
@@ -219,3 +254,4 @@ Notes:
 | risk-service | 5292 | `/api/v1/health`, `/api/v1/health/ping` |
 | record-service | 5295 | `/api/v1/health`, `/api/v1/health/ping` |
 | activity-service | 5293 | `/api/v1/health`, `/api/v1/health/ping` |
+| project-service | 5296 | `/api/v1/health`, `/api/v1/health/ping` |

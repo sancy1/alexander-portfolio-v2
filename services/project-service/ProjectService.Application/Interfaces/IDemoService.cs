@@ -1,0 +1,36 @@
+// File: ProjectService.Application/Interfaces/IDemoService.cs
+// Purpose: Interactive demo engine — session lifecycle + proxied demo queries
+//          with SSRF guard, rate limiting, and resilience.
+// Layer: Application
+
+namespace ProjectService.Application.Interfaces;
+
+/// <summary>Demo session creation result.</summary>
+public sealed record DemoSessionResult(
+    bool Success,
+    string? Error,
+    Guid? SessionId = null,
+    string? DemoType = null,
+    string? TargetUrl = null);
+
+/// <summary>Demo query result.</summary>
+public sealed record DemoQueryResult(
+    bool Success,
+    string? Error,
+    string? Response = null,
+    int StatusCode = 0);
+
+/// <summary>Demo engine service.</summary>
+public interface IDemoService
+{
+    /// <summary>Create a demo session for a published project. Validates demo config + SSRF.</summary>
+    Task<DemoSessionResult> CreateSessionAsync(
+        string slug, string visitorId, string? ip, string? userAgent, CancellationToken ct = default);
+
+    /// <summary>Execute a demo query through the project's configured endpoint.</summary>
+    Task<DemoQueryResult> ExecuteQueryAsync(
+        string slug, Guid sessionId, string query, CancellationToken ct = default);
+
+    /// <summary>Close a demo session.</summary>
+    Task<bool> CloseSessionAsync(Guid sessionId, string visitorId, CancellationToken ct = default);
+}

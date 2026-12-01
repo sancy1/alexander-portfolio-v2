@@ -329,6 +329,7 @@ void AddSourceClient(string name, string envVar, string fallback)
 AddSourceClient("auth-service", "AUTH_SERVICE_URL", "http://localhost:5000");
 AddSourceClient("blog-service", "BLOG_SERVICE_URL", "http://localhost:5290");
 AddSourceClient("record-service", "RECORD_SERVICE_URL", "http://localhost:5295");
+AddSourceClient("project-service", "PROJECT_SERVICE_URL", "http://localhost:5296");
 AddSourceClient("ai-studio", "AI_STUDIO_URL", "http://localhost:8000");
 
 // Per-source pollers — one BackgroundService each.
@@ -364,6 +365,19 @@ builder.Services.AddHostedService(sp => new SourceOutboxPollerJob(
         SourceService = "record-service",
         HttpClientName = "record-service",
         ApiKeyEnvVar = "RECORD_SERVICE_API_KEY",
+        OutboxPath = "/api/v1/outbox",
+    },
+    sp.GetRequiredService<IServiceScopeFactory>(),
+    sp.GetRequiredService<IHttpClientFactory>(),
+    sp.GetRequiredService<IConfiguration>(),
+    sp.GetRequiredService<ILogger<SourceOutboxPollerJob>>()));
+
+builder.Services.AddHostedService(sp => new SourceOutboxPollerJob(
+    new SourceOutboxPollerJobOptions
+    {
+        SourceService = "project-service",
+        HttpClientName = "project-service",
+        ApiKeyEnvVar = "PROJECT_SERVICE_API_KEY",
         OutboxPath = "/api/v1/outbox",
     },
     sp.GetRequiredService<IServiceScopeFactory>(),

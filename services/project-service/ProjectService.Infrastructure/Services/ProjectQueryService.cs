@@ -1,0 +1,185 @@
+// File: ProjectService.Infrastructure/Services/ProjectQueryService.cs
+// layer:    Infrastructure / Services
+// purpose:  Public read-side for the project showcase — faceted listing,
+//           detail with prev/next, category facets. Serves only published rows.
+
+using System.Text.Json;
+using Microsoft.EntityFrameworkCore;
+using ProjectService.Application.Interfaces;
+using ProjectService.Domain.Entities;
+using ProjectService.Infrastructure.Persistence;
+
+namespace ProjectService.Infrastructure.Services;
+
+public sealed class ProjectQueryService : IProjectQueryService
+{
+    private readonly AppDbContext _db;
+
+    public ProjectQueryService(AppDbContext db) => _db = db;
+
+    public async Task<ProjectListResult> ListAsync(ProjectQuery query, CancellationToken ct = default)
+    {
+        var page = Math.Max(1, query.Page);
+        var pageSize = Math.Clamp(query.PageSize, 1, 50);
+
+        var baseQuery = _db.Projects.AsNoTracking()
+            .Where(p => p.Status == ProjectStatus.Published);
+
+        // Facets are computed on the filtered set EXCLUDING the dimension being counted
+        // (standard faceted-search semantics): tab counts ignore the tab filter, etc.
+        var facets = await ComputeFacetsAsync(baseQuery, query, ct);
+
+        var filtered = ApplyFilters(baseQuery, query);
+        var total = await filtered.CountAsync(ct);
+
+        var ordered = ApplySort(filtered, query.Sort);
+        var items = await ordered
+            .Skip((page - 1) * pageSize)
+            .Take(pageSize)
+            .ToListAsync(ct);
+
+        var categoryNames = await _db.ProjectCategories.AsNoTracking()
+            .Where(c => items.Select(i => i.CategoryId).Contains(c.Id))
+            .ToDictionaryAsync(c => c.Id, c => c.Name, ct);
+
+        var dtos = items.Select(p => ToCard(p, categoryNames)).ToList();
+
+        return new ProjectListResult(
+            dtos, total, page, pageSize,
+            (int)Math.Ceiling(total / (double)pageSize),
+            facets);
+    }
+
+    public async Task<ProjectDetailDto?> GetBySlugAsync(string slug, CancellationToken ct = default)
+    {
+        var project = await _db.Projects.AsNoTracking()
+            .FirstOrDefaultAsync(p => p.Slug == slug && p.Status == ProjectStatus.Published, ct);
+        if (project is null) return null;
+
+        var categoryName = await _db.ProjectCategories.AsNoTracking()
+            .Where(c => c.Id == project.CategoryId)
+            .Select(c => c.Name)
+            .FirstOrDefaultAsync(ct) ?? string.Empty;
+
+        // Prev/next by canonical ordering: sort_order asc, then published_at desc.
+        var allOrdered = await _db.Projects.AsNoTracking()
+            .Where(p => p.Status == ProjectStatus.Published)
+            .OrderBy(p => p.SortOrder)
+            .ThenByDescending(p => p.PublishedAt)
+            .Select(p => new { p.Id, p.Slug, p.Name })
+            .ToListAsync(ct);
+
+        var idx = allOrdered.FindIndex(p => p.Id == project.Id);
+        ProjectNeighbor? prev = idx > 0 ? new ProjectNeighbor(allOrdered[idx - 1].Slug, allOrdered[idx - 1].Name) : null;
+        ProjectNeighbor? next = idx >= 0 && idx < allOrdered.Count - 1 ? new ProjectNeighbor(allOrdered[idx + 1].Slug, allOrdered[idx + 1].Name) : null;
+
+        var card = ToCard(project, new Dictionary<Guid, string> { [project.CategoryId] = categoryName });
+
+        return new ProjectDetailDto(card, project.Content, project.Seo, project.Links, prev, next);
+    }
+
+    public async Task<IReadOnlyList<CategoryFacet>> GetCategoriesAsync(CancellationToken ct = default)
+    {
+        var categories = await _db.ProjectCategories.AsNoTracking()
+            .Where(c => c.IsActive)
+            .OrderBy(c => c.SortOrder)
+            .ToListAsync(ct);
+
+        var counts = await _db.Projects.AsNoTracking()
+            .Where(p => p.Status == ProjectStatus.Published)
+            .GroupBy(p => p.CategoryId)
+            .Select(g => new { CategoryId = g.Key, Count = g.Count() })
+            .ToDictionaryAsync(x => x.CategoryId, x => x.Count, ct);
+
+        return categories.Select(c => new CategoryFacet(
+            c.Id, c.Name, c.IconKey,
+            counts.TryGetValue(c.Id, out var n) ? n : 0)).ToList();
+    }
+
+    // ---- internals ---------------------------------------------------------
+
+    private static IQueryable<Project> ApplyFilters(IQueryable<Project> q, ProjectQuery query)
+    {
+        if (!string.IsNullOrWhiteSpace(query.Tab) && !string.Equals(query.Tab, "all", StringComparison.OrdinalIgnoreCase))
+        {
+            if (Enum.TryParse<ProjectTab>(query.Tab, ignoreCase: true, out var tab))
+                q = q.Where(p => p.Tab == tab);
+        }
+        if (query.CategoryId is { } catId)
+            q = q.Where(p => p.CategoryId == catId);
+        if (query.Year is { } year)
+            q = q.Where(p => p.Year == year);
+        if (!string.IsNullOrWhiteSpace(query.Search))
+        {
+            var term = query.Search.Trim().ToLower();
+            q = q.Where(p =>
+                p.Name.ToLower().Contains(term) ||
+                p.Description.ToLower().Contains(term) ||
+                (p.Tags != null && p.Tags.ToLower().Contains(term)));
+        }
+        return q;
+    }
+
+    private static IQueryable<Project> ApplySort(IQueryable<Project> q, string? sort) => sort?.ToLowerInvariant() switch
+    {
+        "oldest" => q.OrderBy(p => p.PublishedAt ?? DateTime.MaxValue).ThenBy(p => p.SortOrder),
+        "az" => q.OrderBy(p => p.Name),
+        "za" => q.OrderByDescending(p => p.Name),
+        _ => q.OrderByDescending(p => p.PublishedAt ?? DateTime.MinValue).ThenBy(p => p.SortOrder),
+    };
+
+    private async Task<ProjectFacets> ComputeFacetsAsync(IQueryable<Project> baseQuery, ProjectQuery query, CancellationToken ct)
+    {
+        // Tab counts: ignore tab filter, respect other filters.
+        var tabQuery = ApplyFilters(baseQuery, query with { Tab = null });
+        var tabCounts = await tabQuery
+            .GroupBy(p => p.Tab)
+            .Select(g => new { Tab = g.Key, Count = g.Count() })
+            .ToListAsync(ct);
+        var totalForTabs = await tabQuery.CountAsync(ct);
+        var tabs = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["all"] = totalForTabs,
+        };
+        foreach (var t in tabCounts)
+            tabs[t.Tab.ToString().ToLowerInvariant()] = t.Count;
+
+        // Category counts: ignore category filter, respect other filters.
+        var catQuery = ApplyFilters(baseQuery, query with { CategoryId = null });
+        var catCounts = await catQuery
+            .GroupBy(p => p.CategoryId)
+            .Select(g => new { CategoryId = g.Key, Count = g.Count() })
+            .ToDictionaryAsync(x => x.CategoryId, x => x.Count, ct);
+        var categories = await _db.ProjectCategories.AsNoTracking()
+            .Where(c => c.IsActive)
+            .OrderBy(c => c.SortOrder)
+            .ToListAsync(ct);
+        var catFacets = categories.Select(c => new CategoryFacet(
+            c.Id, c.Name, c.IconKey,
+            catCounts.TryGetValue(c.Id, out var n) ? n : 0)).ToList();
+
+        // Year facets: distinct years from published projects.
+        var years = await baseQuery
+            .Select(p => p.Year)
+            .Distinct()
+            .OrderByDescending(y => y)
+            .ToListAsync(ct);
+
+        return new ProjectFacets(tabs, catFacets, years);
+    }
+
+    private static ProjectCardDto ToCard(Project p, IReadOnlyDictionary<Guid, string> categoryNames)
+    {
+        var tags = string.IsNullOrWhiteSpace(p.Tags)
+            ? Array.Empty<string>()
+            : p.Tags.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+        return new ProjectCardDto(
+            p.Id, p.Slug, p.Name, p.Description, tags,
+            p.CategoryId,
+            categoryNames.TryGetValue(p.CategoryId, out var cn) ? cn : string.Empty,
+            p.Tab.ToString().ToLowerInvariant(),
+            p.Year, p.IsFeatured, p.IconKey, p.HueFrom, p.HueTo,
+            p.PublishedAt);
+    }
+}

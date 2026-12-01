@@ -134,6 +134,26 @@ public static class EventClassifier
         ["record-service|record.media.deleted"] = new("writing", "media_deleted",
             "Deleted \"{fileName}\"", null, "media", P("assetId", "fileName")),
 
+        // ---- project-service: showcase projects (admin-curated) ----
+        ["project-service|project.created"] = new("writing", "project_created",
+            "Created project \"{name}\"", "{tab}", "project", P("projectId", "name")),
+        ["project-service|project.updated"] = new("writing", "project_updated",
+            "Updated project \"{slug}\"", null, "project", P("projectId", "slug")),
+        ["project-service|project.deleted"] = new("writing", "project_deleted",
+            "Archived project \"{slug}\"", null, "project", P("projectId", "slug")),
+        ["project-service|project.published"] = new("writing", "project_published",
+            "Published project \"{slug}\"", "v{version}", "project", P("projectId", "slug")),
+        ["project-service|project.unpublished"] = new("writing", "project_unpublished",
+            "Unpublished project \"{slug}\"", null, "project", P("projectId", "slug")),
+        ["project-service|project.archived"] = new("writing", "project_archived",
+            "Archived project \"{slug}\"", null, "project", P("projectId", "slug")),
+        ["project-service|project.restored"] = new("writing", "project_restored",
+            "Restored project \"{slug}\" to v{restoredFrom}", null, "project", P("projectId", "slug")),
+        ["project-service|project.media.uploaded"] = new("writing", "media_uploaded",
+            "Uploaded \"{fileName}\"", null, "media", P("assetId", "fileName")),
+        ["project-service|project.media.deleted"] = new("writing", "media_deleted",
+            "Deleted \"{fileName}\"", null, "media", P("assetId", "fileName")),
+
         // ---- ai-studio: AI generation (flat payload, userId at root) ----
         ["ai-studio|ai.generation.completed"] = new("ai", "ai_generation",
             "AI generated content", "{provider} · {model}", "draft", P("jobId", "model")),

@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from collections import Counter
 from typing import Any
 
 from sqlalchemy import text
@@ -93,6 +94,116 @@ def chunk(text_value: str, max_chars: int = 1200) -> list[str]:
             current = ""
         current = f"{current}\n\n{piece}" if current else piece
     return chunks + [current] if current else chunks
+
+
+def extract_terms(text_value: str, max_terms: int = 50) -> list[str]:
+    """Extract significant terms from text for co-occurrence analysis."""
+    # Simple term extraction: words with length > 3, lowercase, no stopwords
+    stopwords = {
+        "the",
+        "and",
+        "for",
+        "are",
+        "but",
+        "not",
+        "you",
+        "all",
+        "can",
+        "had",
+        "her",
+        "was",
+        "one",
+        "our",
+        "out",
+        "day",
+        "get",
+        "has",
+        "him",
+        "his",
+        "how",
+        "man",
+        "new",
+        "now",
+        "old",
+        "see",
+        "two",
+        "way",
+        "who",
+        "boy",
+        "did",
+        "its",
+        "let",
+        "put",
+        "say",
+        "she",
+        "too",
+        "use",
+        "with",
+        "have",
+        "this",
+        "that",
+        "from",
+        "they",
+        "know",
+        "want",
+        "been",
+        "good",
+        "much",
+        "some",
+        "time",
+        "very",
+        "when",
+        "come",
+        "here",
+        "just",
+        "like",
+        "long",
+        "make",
+        "many",
+        "over",
+        "such",
+        "take",
+        "than",
+        "them",
+        "well",
+        "were",
+    }
+    words = re.findall(r"\b[a-zA-Z]{4,}\b", text_value.lower())
+    # Count frequency and filter stopwords
+    word_counts = Counter(w for w in words if w not in stopwords)
+    # Return top terms by frequency
+    return [word for word, _ in word_counts.most_common(max_terms)]
+
+
+async def record_term_cooccurrence(
+    session: AsyncSession,
+    tenant: str,
+    document_id: int,
+    terms: list[str],
+) -> None:
+    """Record term co-occurrences for auto-synonym discovery."""
+    if len(terms) < 2:
+        return
+
+    # Record pairs of terms that co-occur in the same document
+    for i, term1 in enumerate(terms):
+        for term2 in terms[i + 1 :]:
+            # Normalize pair order to avoid duplicates
+            if term1 > term2:
+                term1, term2 = term2, term1
+
+            await session.execute(
+                text(
+                    """
+                    INSERT INTO ai_search.document_cooccurrence
+                        (tenant_id, term1, term2, document_id, cooccurrence_count)
+                    VALUES (:t, :t1, :t2, :d, 1)
+                    ON CONFLICT (tenant_id, term1, term2, document_id)
+                    DO UPDATE SET cooccurrence_count = ai_search.document_cooccurrence.cooccurrence_count + 1
+                    """
+                ),
+                {"t": tenant, "t1": term1, "t2": term2, "d": document_id},
+            )
 
 
 def _digest(url: str, title: str, content_type: str, visibility: str, text_value: str) -> str:
@@ -187,6 +298,17 @@ async def upsert_document(
         )
     ).first()
     doc_id = doc_row[0]
+
+    # Record term co-occurrences for auto-synonym discovery
+    try:
+        terms = extract_terms(f"{title}\n{text_value}")
+        await record_term_cooccurrence(session, tenant, doc_id, terms)
+    except Exception as exc:  # noqa: BLE001 - best-effort, don't fail ingestion
+        import structlog
+
+        structlog.get_logger("ingestion").warning(
+            "term co-occurrence recording failed", error=str(exc)
+        )
 
     await session.execute(
         text("DELETE FROM ai_search.chunks WHERE document_id = :d"), {"d": doc_id}

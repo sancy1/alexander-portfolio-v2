@@ -7,6 +7,7 @@ and a full audit/tool_executions trail. The model proposes; this code disposes.
 Delegated identity: when the caller presents a user token it is forwarded to
 the business API (feature 8.2) — the business still enforces its own rules.
 """
+
 from __future__ import annotations
 
 import json
@@ -54,7 +55,11 @@ def _validate_params(schema: dict[str, Any], params: dict[str, Any]) -> dict[str
         ok = (
             (expected == "string" and isinstance(value, str))
             or (expected == "integer" and isinstance(value, int) and not isinstance(value, bool))
-            or (expected == "number" and isinstance(value, (int, float)) and not isinstance(value, bool))
+            or (
+                expected == "number"
+                and isinstance(value, (int, float))
+                and not isinstance(value, bool)
+            )
             or (expected == "boolean" and isinstance(value, bool))
             or (expected in ("array", "object"))
             or expected is None
@@ -291,9 +296,7 @@ async def execute_capability(
     # service-level capabilities.
     if user_token:
         headers["Authorization"] = (
-            user_token
-            if user_token.lower().startswith("bearer ")
-            else f"Bearer {user_token}"
+            user_token if user_token.lower().startswith("bearer ") else f"Bearer {user_token}"
         )
     elif capability.get("auth_type") == "api_key":
         key = os.environ.get("GATEWAY_API_KEY")
@@ -387,6 +390,19 @@ async def execute_capability(
                     {"id": capability["id"]},
                 )
                 await session.commit()
+
+                # Record capability usage for learning
+                from app.application import learning
+
+                await learning.record_capability_usage(
+                    session,
+                    tenant=tenant,
+                    capability_id=str(capability["id"]),
+                    capability_name=capability.get("name", ""),
+                    success=True,
+                    latency_ms=latency_ms,
+                )
+
                 return result
             last_exc = GatewayError(f"upstream returned {resp.status_code}", status_code=502)
             await _record_execution(

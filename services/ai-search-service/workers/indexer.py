@@ -6,6 +6,7 @@ import asyncio
 
 import structlog
 
+from app.application import learning
 from app.application.model_router import ModelRouter
 from app.application.notify import emit_event
 from app.application.retention import purge_old_data
@@ -16,12 +17,24 @@ from app.infrastructure.database import _session_factory
 logger = structlog.get_logger("indexer")
 
 
+async def discover_synonyms_periodically(session, tenant: str = "default") -> None:
+    """Periodically discover synonyms from term co-occurrence."""
+    try:
+        synonyms = await learning.discover_synonyms(session, tenant, min_cooccurrence=10)
+        if synonyms:
+            logger.info("discovered synonyms", count=len(synonyms))
+            # Could auto-populate query_synonyms table here
+    except Exception as exc:  # noqa: BLE001
+        logger.error("synonym discovery failed", error=str(exc))
+
+
 async def run(stop: asyncio.Event) -> None:
     settings = get_settings()
     logger.info("indexer worker started", poll_seconds=settings.index_poll_seconds)
     # Initial sync shortly after boot, then on interval.
     await asyncio.sleep(10)
     last_purge = 0.0
+    last_synonym_discovery = 0.0
     while not stop.is_set():
         try:
             async with _session_factory() as session:
@@ -33,6 +46,12 @@ async def run(stop: asyncio.Event) -> None:
                     except Exception as exc:  # noqa: BLE001
                         logger.error("retention purge failed", error=str(exc))
                     last_purge = now
+
+                # Auto-synonym discovery at most once per hour.
+                if now - last_synonym_discovery > 3600:
+                    await discover_synonyms_periodically(session)
+                    last_synonym_discovery = now
+
                 router = ModelRouter(session)
                 for source in await list_enabled_sources(session):
                     if stop.is_set():

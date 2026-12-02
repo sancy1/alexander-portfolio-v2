@@ -23,6 +23,7 @@ from app.api.v1.routes import (
     health,
     integrations,
     knowledge,
+    learning,
     mcp,
     registry,
     search,
@@ -127,6 +128,7 @@ app.include_router(mcp.router)
 app.include_router(events.router)
 app.include_router(integrations.router)
 app.include_router(analytics.router)
+app.include_router(learning.router)
 
 
 @app.get("/widget.js", include_in_schema=False)

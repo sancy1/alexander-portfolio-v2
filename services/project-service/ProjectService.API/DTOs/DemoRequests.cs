@@ -15,6 +15,7 @@ public sealed class DemoSessionRequest
 public sealed class DemoQueryRequest
 {
     public Guid SessionId { get; set; }
+    public string VisitorId { get; set; } = string.Empty;
     public string Query { get; set; } = string.Empty;
 }
 

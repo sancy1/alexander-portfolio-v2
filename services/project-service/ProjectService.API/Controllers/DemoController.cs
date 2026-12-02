@@ -59,7 +59,7 @@ public sealed class DemoController : ControllerBase
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     public async Task<IActionResult> Query(string slug, [FromBody] DemoQueryRequest req, CancellationToken ct)
     {
-        var result = await _demo.ExecuteQueryAsync(slug, req.SessionId, req.Query, ct);
+        var result = await _demo.ExecuteQueryAsync(slug, req.SessionId, req.VisitorId, req.Query, ct);
         if (!result.Success)
             return result.Error switch
             {

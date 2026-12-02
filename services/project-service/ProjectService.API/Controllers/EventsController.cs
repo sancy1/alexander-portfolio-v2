@@ -97,10 +97,14 @@ public sealed class EventsController : ControllerBase
             return Unauthorized(new { error = "Invalid or missing API key" });
         }
 
-        // Event ingest is reserved for producers (auth-service). Bound identities
-        // other than auth-service are rejected; the legacy shared key is accepted
-        // during migration.
-        if (identity.Length > 0 && identity != "auth-service")
+        // Event ingest is reserved for producers (auth-service). Reject legacy shared key
+        // (empty identity) and any non-auth-service identity. Per-consumer keys are required.
+        if (identity.Length == 0)
+        {
+            _logger.LogWarning("Rejected event ingest from legacy shared key ({RemoteIp})", HttpContext.Connection.RemoteIpAddress);
+            return StatusCode(StatusCodes.Status403Forbidden, new { error = "Legacy shared key not accepted for event ingest. Use per-consumer API key." });
+        }
+        if (identity != "auth-service")
         {
             _logger.LogWarning("Rejected event ingest from non-producer identity {Identity} ({RemoteIp})", identity, HttpContext.Connection.RemoteIpAddress);
             return StatusCode(StatusCodes.Status403Forbidden, new { error = "Caller is not a registered event producer" });

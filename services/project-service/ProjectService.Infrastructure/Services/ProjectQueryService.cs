@@ -62,16 +62,27 @@ public sealed class ProjectQueryService : IProjectQueryService
             .FirstOrDefaultAsync(ct) ?? string.Empty;
 
         // Prev/next by canonical ordering: sort_order asc, then published_at desc.
-        var allOrdered = await _db.Projects.AsNoTracking()
+        // Use two targeted queries instead of loading all projects.
+        var prevProject = await _db.Projects.AsNoTracking()
             .Where(p => p.Status == ProjectStatus.Published)
+            .Where(p => p.SortOrder < project.SortOrder ||
+                       (p.SortOrder == project.SortOrder && p.PublishedAt > project.PublishedAt))
+            .OrderByDescending(p => p.SortOrder)
+            .ThenBy(p => p.PublishedAt)
+            .Select(p => new { p.Slug, p.Name })
+            .FirstOrDefaultAsync(ct);
+
+        var nextProject = await _db.Projects.AsNoTracking()
+            .Where(p => p.Status == ProjectStatus.Published)
+            .Where(p => p.SortOrder > project.SortOrder ||
+                       (p.SortOrder == project.SortOrder && p.PublishedAt < project.PublishedAt))
             .OrderBy(p => p.SortOrder)
             .ThenByDescending(p => p.PublishedAt)
-            .Select(p => new { p.Id, p.Slug, p.Name })
-            .ToListAsync(ct);
+            .Select(p => new { p.Slug, p.Name })
+            .FirstOrDefaultAsync(ct);
 
-        var idx = allOrdered.FindIndex(p => p.Id == project.Id);
-        ProjectNeighbor? prev = idx > 0 ? new ProjectNeighbor(allOrdered[idx - 1].Slug, allOrdered[idx - 1].Name) : null;
-        ProjectNeighbor? next = idx >= 0 && idx < allOrdered.Count - 1 ? new ProjectNeighbor(allOrdered[idx + 1].Slug, allOrdered[idx + 1].Name) : null;
+        ProjectNeighbor? prev = prevProject is not null ? new ProjectNeighbor(prevProject.Slug, prevProject.Name) : null;
+        ProjectNeighbor? next = nextProject is not null ? new ProjectNeighbor(nextProject.Slug, nextProject.Name) : null;
 
         // Related: same category, published, exclude self, limit 4
         var relatedProjects = await _db.Projects.AsNoTracking()
@@ -98,13 +109,21 @@ public sealed class ProjectQueryService : IProjectQueryService
             .FirstOrDefaultAsync(t => t.Token == token && t.ExpiresAt > now && t.UseCount < t.MaxUses, ct);
         if (previewToken is null) return null;
 
-        // Increment use count
-        var tracked = await _db.PreviewTokens.FirstOrDefaultAsync(t => t.Id == previewToken.Id, ct);
-        if (tracked is not null)
+        // Atomic use-count increment to prevent race conditions.
+        // Uses a single UPDATE with WHERE clause to ensure only one request can increment.
+        var rowsAffected = await _db.Database.ExecuteSqlRawAsync(
+            @"UPDATE project.preview_tokens
+              SET use_count = use_count + 1,
+                  used_at = CASE WHEN use_count + 1 >= max_uses THEN @now ELSE used_at END
+              WHERE id = @id AND use_count < max_uses AND expires_at > @now",
+            new Npgsql.NpgsqlParameter("@id", previewToken.Id),
+            new Npgsql.NpgsqlParameter("@now", now),
+            ct);
+
+        if (rowsAffected == 0)
         {
-            tracked.UseCount++;
-            if (tracked.UseCount >= tracked.MaxUses) tracked.UsedAt = now;
-            await _db.SaveChangesAsync(ct);
+            // Token was consumed by a concurrent request
+            return null;
         }
 
         // Fetch project regardless of status (draft preview)
@@ -157,12 +176,15 @@ public sealed class ProjectQueryService : IProjectQueryService
         if (!string.IsNullOrWhiteSpace(query.Search))
         {
             var term = query.Search.Trim();
-            // FTS: use PostgreSQL to_tsvector for name+description+tags
-            // Falls back to ILIKE for partial matches
+            // Escape LIKE wildcards to prevent pattern injection
+            var escapedTerm = term
+                .Replace("\\", "\\\\")
+                .Replace("%", "\\%")
+                .Replace("_", "\\_");
             q = q.Where(p =>
-                EF.Functions.ILike(p.Name, $"%{term}%") ||
-                EF.Functions.ILike(p.Description, $"%{term}%") ||
-                (p.Tags != null && EF.Functions.ILike(p.Tags, $"%{term}%")));
+                EF.Functions.ILike(p.Name, $"%{escapedTerm}%") ||
+                EF.Functions.ILike(p.Description, $"%{escapedTerm}%") ||
+                (p.Tags != null && EF.Functions.ILike(p.Tags, $"%{escapedTerm}%")));
         }
         return q;
     }

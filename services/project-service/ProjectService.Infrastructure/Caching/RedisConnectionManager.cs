@@ -48,11 +48,24 @@ public sealed class RedisConnectionManager : IRedisConnectionManager
         };
         cfg.EndPoints.Add(host, port);
 
+        // Strict SSL certificate validation by default. Set REDIS_ALLOW_INSECURE_SSL=true
+        // only for local development with self-signed certificates. Never set in production.
+        var allowInsecureSsl = string.Equals(Env("REDIS_ALLOW_INSECURE_SSL"), "true", StringComparison.OrdinalIgnoreCase);
+        if (allowInsecureSsl)
+        {
+            _logger.LogWarning("REDIS_ALLOW_INSECURE_SSL=true — SSL certificate validation is DISABLED. Do not use in production.");
+        }
+
         cfg.CertificateValidation += (_, _, _, errors) =>
         {
             if (errors == System.Net.Security.SslPolicyErrors.None) return true;
-            _logger.LogWarning("Redis SSL warning: {Errors}", errors);
-            return true;
+            if (allowInsecureSsl)
+            {
+                _logger.LogWarning("Redis SSL certificate error accepted (insecure mode): {Errors}", errors);
+                return true;
+            }
+            _logger.LogError("Redis SSL certificate validation failed: {Errors}", errors);
+            return false;
         };
 
         return cfg;

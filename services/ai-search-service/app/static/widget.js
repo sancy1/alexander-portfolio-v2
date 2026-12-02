@@ -62,7 +62,20 @@
   .ais-confirm .no{background:#e2e8f0;color:#0f172a}
   .ais-fb{margin-top:6px;font-size:12px;color:#94a3b8}
   .ais-fb button{border:none;background:none;cursor:pointer;font-size:14px;padding:2px 4px}
-  .ais-fb button:hover{transform:scale(1.2)}`;
+  .ais-fb button:hover{transform:scale(1.2)}
+  .ais-related{margin-top:12px;padding-top:12px;border-top:1px solid #e2e8f0}
+  .ais-related h4{font-size:13px;font-weight:600;color:#334155;margin-bottom:8px}
+  .ais-related .topic{display:inline-block;background:#f1f5f9;border-radius:999px;padding:4px 12px;margin:4px;font-size:12px;cursor:pointer;color:#2563eb}
+  .ais-related .topic:hover{background:#dbeafe}
+  .ais-media{margin-top:8px}
+  .ais-media img{max-width:100%;border-radius:8px;margin:4px 0}
+  .ais-media video{max-width:100%;border-radius:8px;margin:4px 0}
+  .ais-meta{margin-top:8px;font-size:11px;color:#94a3b8;display:flex;gap:12px}
+  .ais-meta span{display:flex;align-items:center;gap:4px}
+  .ais-suggested{margin-top:12px;padding-top:12px;border-top:1px solid #e2e8f0}
+  .ais-suggested h4{font-size:13px;font-weight:600;color:#334155;margin-bottom:8px}
+  .ais-suggested .q{display:block;background:#fff;border:1px solid #e2e8f0;border-radius:8px;padding:8px 12px;margin:6px 0;font-size:13px;cursor:pointer;text-align:left;width:100%}
+  .ais-suggested .q:hover{background:#f8fafc;border-color:#2563eb}`;
 
   var style = document.createElement("style");
   style.textContent = css;
@@ -154,7 +167,7 @@
 
   function addCards(cards) {
     if (!cards || !cards.length) return;
-    cards.forEach(function (c) {
+    cards.forEach(function (c, idx) {
       var box = document.createElement("div");
       box.className = "ais-card";
       var href = safeUrl(c.url);
@@ -163,6 +176,7 @@
       a.target = "_blank";
       a.rel = "noopener noreferrer";
       a.textContent = c.title || "Untitled";
+      if (href) a.onclick = function () { trackClick("", href, c.id, idx + 1); };
       if (!href) a.removeAttribute("href");
       box.appendChild(a);
       if (c.description) {
@@ -185,6 +199,108 @@
       b.textContent = s;
       b.onclick = function () { input.value = s; send(); };
       wrap.appendChild(b);
+    });
+    body.appendChild(wrap);
+    body.scrollTop = body.scrollHeight;
+  }
+
+  function addRelatedTopics(topics) {
+    if (!topics || !topics.length) return;
+    var wrap = document.createElement("div");
+    wrap.className = "ais-related";
+    var h = document.createElement("h4");
+    h.textContent = "Related Topics";
+    wrap.appendChild(h);
+    topics.forEach(function (t) {
+      var topic = document.createElement("span");
+      topic.className = "topic";
+      topic.textContent = t.related_query;
+      // Store summary as data attribute for developers who want to show cards
+      if (t.summary) {
+        topic.setAttribute("data-summary", t.summary);
+        topic.title = t.summary; // Tooltip on hover
+      }
+      topic.onclick = function () { input.value = t.related_query; send(); };
+      wrap.appendChild(topic);
+    });
+    body.appendChild(wrap);
+    body.scrollTop = body.scrollHeight;
+  }
+
+  function addMedia(mediaMap) {
+    if (!mediaMap) return;
+    var wrap = document.createElement("div");
+    wrap.className = "ais-media";
+    Object.keys(mediaMap).forEach(function (docId) {
+      var media = mediaMap[docId];
+      if (media.image_url) {
+        var img = document.createElement("img");
+        img.src = media.image_url;
+        img.alt = "Related image";
+        img.loading = "lazy";
+        wrap.appendChild(img);
+      }
+      if (media.video_url) {
+        var video = document.createElement("video");
+        video.src = media.video_url;
+        video.controls = true;
+        video.preload = "metadata";
+        wrap.appendChild(video);
+      }
+    });
+    if (wrap.children.length > 0) {
+      body.appendChild(wrap);
+      body.scrollTop = body.scrollHeight;
+    }
+  }
+
+  function addMetadata(meta) {
+    if (!meta) return;
+    var wrap = document.createElement("div");
+    wrap.className = "ais-meta";
+    if (meta.response_time_ms) {
+      var time = document.createElement("span");
+      time.textContent = "⏱ " + (meta.response_time_ms / 1000).toFixed(1) + "s";
+      wrap.appendChild(time);
+    }
+    if (meta.confidence) {
+      var conf = document.createElement("span");
+      conf.textContent = "🎯 " + Math.round(meta.confidence * 100) + "%";
+      wrap.appendChild(conf);
+    }
+    if (meta.sources_count) {
+      var src = document.createElement("span");
+      src.textContent = "📚 " + meta.sources_count + " sources";
+      wrap.appendChild(src);
+    }
+    if (wrap.children.length > 0) {
+      body.appendChild(wrap);
+      body.scrollTop = body.scrollHeight;
+    }
+  }
+
+  function addSuggestedQuestions(questions) {
+    if (!questions || !questions.length) return;
+    var wrap = document.createElement("div");
+    wrap.className = "ais-suggested";
+    var h = document.createElement("h4");
+    h.textContent = "Suggested Questions";
+    wrap.appendChild(h);
+    questions.forEach(function (q) {
+      var question = q.question || q;
+      var btn = document.createElement("button");
+      btn.className = "q";
+      btn.textContent = question;
+      btn.onclick = function () {
+        input.value = question;
+        send();
+        // Record click
+        api("/api/v1/learning/suggested-questions/click", {
+          method: "POST",
+          body: JSON.stringify({ question: question }),
+        }).catch(function () {});
+      };
+      wrap.appendChild(btn);
     });
     body.appendChild(wrap);
     body.scrollTop = body.scrollHeight;
@@ -344,11 +460,16 @@
 
   root.querySelector("#aisNew").onclick = function () { newChat(); loadHistory(); };
 
-  function trackClick(q, url) {
-    fetch(API + "/api/v1/search/click", {
+  function trackClick(q, url, docId, rank) {
+    fetch(API + "/api/v1/agent/click", {
       method: "POST", credentials: "include",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ query: q, url: url }),
+      body: JSON.stringify({
+        query: q,
+        document_id: docId || 0,
+        rank: rank || 0,
+        url: url,
+      }),
     }).catch(function () {});
   }
 
@@ -367,7 +488,7 @@
           addSuggestions(data.suggestions.map(function (s) { return s.title || s; }));
         }
       } else {
-        data.results.forEach(function (r) {
+        data.results.forEach(function (r, idx) {
           var box = document.createElement("div");
           box.className = "ais-res";
           var href = safeUrl(r.url);
@@ -376,7 +497,7 @@
           a.target = "_blank";
           a.rel = "noopener noreferrer";
           a.textContent = r.title || "Untitled";
-          if (href) a.onclick = function () { trackClick(q, href); };
+          if (href) a.onclick = function () { trackClick(q, href, r.id, idx + 1); };
           if (!href) a.removeAttribute("href");
           box.appendChild(a);
           var snip = document.createElement("div");
@@ -449,6 +570,10 @@
             if (ev === "sources") { addSources(data.sources || data.items); }
             if (ev === "suggestions") { addSuggestions(data.suggestions); }
             if (ev === "confirmation") { addConfirmation(data); }
+            if (ev === "related_topics") { addRelatedTopics(data.topics); }
+            if (ev === "media") { addMedia(data.media); }
+            if (ev === "suggested_questions") { addSuggestedQuestions(data.questions); }
+            if (ev === "metadata") { addMetadata(data); }
             if (ev === "done") {
               botMsg.classList.remove("ais-typing", "ais-status");
               if (acc) addFeedback(conversationId);

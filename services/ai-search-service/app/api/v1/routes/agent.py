@@ -231,6 +231,41 @@ async def reset_conversation(
     return {"reset": True, "conversations_touched": result.rowcount or 0}
 
 
+class ClickRequest(BaseModel):
+    query: str = Field(min_length=1, max_length=500)
+    document_id: int
+    rank: int
+    url: str = Field(min_length=1, max_length=2000)
+
+
+@router.post("/click", status_code=201)
+async def record_click(
+    body: ClickRequest,
+    session: AsyncSession = Depends(db_session),
+    visitor: Visitor = Depends(get_visitor),
+) -> dict:
+    """Record a click on a search result for learning."""
+    from app.application import learning
+
+    await learning.record_click_pattern(
+        session,
+        tenant=TENANT,
+        subject=visitor.subject,
+        query=body.query,
+        document_id=body.document_id,
+        rank=body.rank,
+        clicked=True,
+    )
+
+    # Update user profile with click
+    await learning.update_profile_from_search(
+        session, TENANT, visitor.subject, body.query, [body.url]
+    )
+
+    await session.commit()
+    return {"recorded": True}
+
+
 class FeedbackRequest(BaseModel):
     rating: int = Field(ge=1, le=5)
     reason: str | None = Field(default=None, max_length=500)
@@ -260,6 +295,26 @@ async def submit_feedback(
             "reason": body.reason,
         },
     )
+
+    # Record feedback signal for learning
+    from app.application import learning
+
+    signal_type = (
+        "thumbs_up" if body.rating >= 4 else "thumbs_down" if body.rating <= 2 else "neutral"
+    )
+    await learning.record_feedback_signal(
+        session,
+        tenant=TENANT,
+        signal_type=signal_type,
+        subject=visitor.subject,
+        conversation_id=str(body.conversation_id) if body.conversation_id else None,
+        message_id=body.message_id,
+        weight=1.0 if body.rating >= 4 else -1.0 if body.rating <= 2 else 0.0,
+    )
+
+    # Update user profile with feedback
+    await learning.update_profile_from_feedback(session, TENANT, visitor.subject, body.rating, "")
+
     await session.commit()
     return {"recorded": True}
 

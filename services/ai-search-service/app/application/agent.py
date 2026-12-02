@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 import uuid
 from collections.abc import AsyncIterator
 from typing import Any
@@ -21,7 +22,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.routes.actions import create_pending_action
-from app.application import answer_cache, gateway
+from app.application import answer_cache, gateway, learning
 from app.application.curated import match_curated
 from app.application.model_router import AllModelsRateLimitedError, ModelRouter
 from app.application.query import understand
@@ -364,6 +365,7 @@ async def chat_events(
     page_url: str | None = None,
 ) -> AsyncIterator[tuple[str, dict[str, Any]]]:
     """Yields (event_name, payload) tuples for the SSE layer."""
+    start_time = time.time()
     settings = get_settings()
     conv_id = await _get_or_create_conversation(session, visitor, conversation_id, tenant)
     yield "start", {"conversation_id": str(conv_id)}
@@ -381,6 +383,19 @@ async def chat_events(
     history = await _load_history(session, conv_id)
     state = await _load_state(session, conv_id)
     understood = await understand(session, tenant=tenant, query=message, history=history)
+
+    # ---- record query reformulation for learning ----
+    if understood.resolved != understood.normalized:
+        await learning.record_query_reformulation(
+            session,
+            tenant=tenant,
+            original_query=message,
+            resolved_query=understood.resolved,
+            context_used=understood.raw if understood.raw != understood.resolved else None,
+        )
+
+    # ---- update user profile ----
+    await learning.update_profile_from_search(session, tenant, visitor.subject, understood.resolved)
 
     # ---- clarification short-circuit ----
     if understood.needs_clarification:
@@ -482,11 +497,75 @@ async def chat_events(
             yield "done", {}
             return
 
-    # ---- retrieval ----
+    # ---- retrieval with ranking adjustments ----
     yield "status", {"message": "Searching…"}
     rows, sources = await _retrieve(session, router, tenant=tenant, query=understood.expanded)
+
+    # Apply ranking adjustments based on feedback and clicks
+    if rows:
+        adjusted_rows = []
+        for row in rows:
+            doc_id = row.get("id")
+            if doc_id:
+                adjustment = await learning.get_ranking_adjustment(
+                    session, tenant, doc_id, understood.resolved
+                )
+                row["score"] = row.get("score", 0) + adjustment
+                row["rule_adjustment"] = adjustment
+            adjusted_rows.append(row)
+        # Re-sort by adjusted score
+        adjusted_rows.sort(key=lambda x: x.get("score", 0), reverse=True)
+        rows = adjusted_rows[:6]  # Keep top 6
+        sources = [
+            {"n": i + 1, "title": r["title"], "url": r["url"], "content_type": r["content_type"]}
+            for i, r in enumerate(rows)
+        ]
+
     if rows:
         yield "cards", {"cards": _cards(rows)}
+
+        # Get related topics
+        related_topics = await learning.get_related_topics(
+            session, tenant, understood.resolved, limit=5
+        )
+        if related_topics:
+            yield "related_topics", {"topics": related_topics}
+
+            # Record related topics with generated summaries for learning
+            try:
+                for topic in related_topics[:3]:  # Limit to top 3 to avoid excessive LLM calls
+                    related_query = topic.get("related_query", "")
+                    if related_query:
+                        # Generate a brief summary for the related topic
+                        summary_prompt = f"In one sentence, explain what '{related_query}' is about in the context of '{understood.resolved}'."
+                        try:
+                            completion, _ = await router.generate(
+                                summary_prompt,
+                                role="chat",
+                                max_tokens=50,
+                                temperature=0.3,
+                            )
+                            summary = completion.text.strip()
+                        except Exception as exc:  # noqa: BLE001 - best-effort learning
+                            logger.debug("summary generation failed", error=str(exc))
+                            summary = None
+
+                        await learning.record_related_topic(
+                            session,
+                            tenant=tenant,
+                            query=understood.resolved,
+                            related_query=related_query,
+                            summary=summary,
+                            similarity_score=topic.get("similarity_score", 0.0),
+                        )
+            except Exception as exc:  # noqa: BLE001 - best-effort learning
+                logger.debug("related topic recording failed", error=str(exc))
+
+        # Get media for documents
+        doc_ids = [r.get("id") for r in rows if r.get("id")]
+        media_map = await learning.get_media_for_documents(session, tenant, doc_ids)
+        if media_map:
+            yield "media", {"media": media_map}
 
     await _save_message(session, conv_id, "user", message)
 
@@ -612,6 +691,35 @@ async def chat_events(
     except Exception:  # noqa: BLE001
         logger.debug("follow-up suggestions failed")
 
+    # ---- suggested questions for new visitors ----
+    try:
+        suggested = await learning.get_suggested_questions(session, tenant, limit=3)
+        if suggested:
+            yield "suggested_questions", {"questions": suggested}
+    except Exception:  # noqa: BLE001
+        logger.debug("suggested questions failed")
+
+    # ---- calculate response time and confidence ----
+    response_time_ms = int((time.time() - start_time) * 1000)
+    confidence = min(0.95, max(0.5, len(sources) / 10 + 0.3))  # Simple confidence heuristic
+
+    # ---- record click patterns for learning ----
+    try:
+        for i, row in enumerate(rows[:5]):
+            doc_id = row.get("id")
+            if doc_id:
+                await learning.record_click_pattern(
+                    session,
+                    tenant=tenant,
+                    subject=visitor.subject,
+                    query=understood.resolved,
+                    document_id=doc_id,
+                    rank=i + 1,
+                    clicked=False,  # Will be updated when user clicks
+                )
+    except Exception:  # noqa: BLE001
+        logger.debug("click pattern recording failed")
+
     # ---- usage metering ----
     if entry is None:
         # stream_chat doesn't expose the entry; record with unknown model.
@@ -623,4 +731,16 @@ async def chat_events(
             prompt_tokens=_est_tokens(prompt),
             completion_tokens=_est_tokens(full),
         )
+
+    # ---- final metadata ----
+    yield (
+        "metadata",
+        {
+            "response_time_ms": response_time_ms,
+            "confidence": round(confidence, 2),
+            "sources_count": len(sources),
+            "model": entry.model_name if entry else "unknown",
+        },
+    )
+
     yield "done", {}

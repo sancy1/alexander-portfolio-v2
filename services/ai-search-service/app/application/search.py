@@ -194,7 +194,24 @@ async def hybrid_search(
         reverse = sort in ("date", "title")
         key = "updated_at" if sort == "date" else "title"
         rows.sort(key=lambda r: r.get(key) or "", reverse=reverse)
-    return rows[offset : offset + top_k]
+
+    # Apply ranking adjustments based on feedback and clicks
+    from app.application import learning
+
+    adjusted_rows = []
+    for row in rows[offset : offset + top_k]:
+        doc_id = row.get("id")
+        if doc_id:
+            adjustment = await learning.get_ranking_adjustment(session, tenant, doc_id, query)
+            row["score"] = row.get("score", 0) + adjustment
+            row["rule_adjustment"] = adjustment
+        adjusted_rows.append(row)
+
+    # Re-sort by adjusted score if not using non-relevance sort
+    if sort == "relevance":
+        adjusted_rows.sort(key=lambda x: x.get("score", 0), reverse=True)
+
+    return adjusted_rows
 
 
 async def trigram_suggestions(

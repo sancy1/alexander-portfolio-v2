@@ -52,6 +52,10 @@ public sealed class DemoService : IDemoService
         if (string.IsNullOrWhiteSpace(visitorId) || visitorId.Length > 100)
             return new DemoSessionResult(false, "invalid_visitor_id");
 
+        // Validate visitorId is a valid UUID (recommended format per API docs)
+        if (!Guid.TryParse(visitorId, out _))
+            return new DemoSessionResult(false, "invalid_visitor_id_format");
+
         // Captcha verification (if configured)
         var captchaSecret = Environment.GetEnvironmentVariable("DEMO_CAPTCHA_SECRET");
         if (!string.IsNullOrWhiteSpace(captchaSecret))
@@ -123,14 +127,21 @@ public sealed class DemoService : IDemoService
     }
 
     public async Task<DemoQueryResult> ExecuteQueryAsync(
-        string slug, Guid sessionId, string query, CancellationToken ct = default)
+        string slug, Guid sessionId, string visitorId, string query, CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(query) || query.Length > MaxQueryLength)
             return new DemoQueryResult(false, "invalid_query");
 
+        if (string.IsNullOrWhiteSpace(visitorId))
+            return new DemoQueryResult(false, "invalid_visitor_id");
+
         var session = await _db.DemoSessions
             .FirstOrDefaultAsync(s => s.Id == sessionId && s.Status == DemoSessionStatus.Active, ct);
         if (session is null) return new DemoQueryResult(false, "session_not_found");
+
+        // Verify session ownership: visitorId must match the session creator
+        if (!string.Equals(session.VisitorId, visitorId, StringComparison.Ordinal))
+            return new DemoQueryResult(false, "session_forbidden");
 
         var project = await _db.Projects.AsNoTracking()
             .FirstOrDefaultAsync(p => p.Id == session.ProjectId && p.Slug == slug && p.Status == ProjectStatus.Published, ct);
@@ -331,16 +342,37 @@ public sealed class DemoService : IDemoService
     /// <summary>Forward the query to the project's demo endpoint via the resilient HttpClient.</summary>
     private async Task<DemoQueryResult> ProxyQueryAsync(string targetUrl, string query, string? fallbackMessage, CancellationToken ct)
     {
+        // Re-validate target URL at query time to prevent SSRF TOCTOU (DNS rebinding).
+        // The URL was validated at session creation, but DNS records may have changed.
+        var ssrfError = await ValidateTargetUrlAsync(targetUrl, ct);
+        if (ssrfError is not null)
+        {
+            _logger.LogWarning("SSRF re-validation failed at query time for {Url}: {Reason}", targetUrl, ssrfError);
+            return new DemoQueryResult(false, ssrfError);
+        }
+
         try
         {
             var client = _httpClientFactory.CreateClient("demo-proxy");
             var payload = JsonSerializer.Serialize(new { query }, JsonOpts);
             using var content = new StringContent(payload, Encoding.UTF8, "application/json");
-            using var response = await client.PostAsync(targetUrl, content, ct);
+            using var request = new HttpRequestMessage(HttpMethod.Post, targetUrl) { Content = content };
+            using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
 
-            var body = await response.Content.ReadAsStringAsync(ct);
-            if (body.Length > MaxResponseBytes)
-                body = body[..MaxResponseBytes];
+            // Stream response with hard byte limit to prevent memory exhaustion.
+            // Read at most MaxResponseBytes + 1 to detect truncation.
+            string body;
+            await using (var stream = await response.Content.ReadAsStreamAsync(ct))
+            {
+                var buffer = new byte[MaxResponseBytes + 1];
+                var bytesRead = 0;
+                int read;
+                while (bytesRead < buffer.Length && (read = await stream.ReadAsync(buffer.AsMemory(bytesRead), ct)) > 0)
+                {
+                    bytesRead += read;
+                }
+                body = Encoding.UTF8.GetString(buffer, 0, Math.Min(bytesRead, MaxResponseBytes));
+            }
 
             // Try to parse upstream response for reply/citations
             string? reply = null;

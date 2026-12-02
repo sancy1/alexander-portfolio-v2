@@ -29,9 +29,9 @@ public interface IDemoService
     Task<DemoSessionResult> CreateSessionAsync(
         string slug, string visitorId, string? captchaToken, string? ip, string? userAgent, CancellationToken ct = default);
 
-    /// <summary>Execute a demo query through the project's configured endpoint.</summary>
+    /// <summary>Execute a demo query through the project's configured endpoint. Requires visitorId for session ownership verification.</summary>
     Task<DemoQueryResult> ExecuteQueryAsync(
-        string slug, Guid sessionId, string query, CancellationToken ct = default);
+        string slug, Guid sessionId, string visitorId, string query, CancellationToken ct = default);
 
     /// <summary>Close a demo session.</summary>
     Task<bool> CloseSessionAsync(Guid sessionId, string visitorId, CancellationToken ct = default);

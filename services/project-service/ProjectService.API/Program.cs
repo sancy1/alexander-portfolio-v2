@@ -8,6 +8,8 @@ using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Distributed;
 using Microsoft.Extensions.Options;
+using Microsoft.IdentityModel.Protocols;
+using Microsoft.IdentityModel.Protocols.OpenIdConnect;
 using Microsoft.IdentityModel.Tokens;
 using Portfolio.Resilience.Extensions;
 using Portfolio.Resilience.HttpClient;
@@ -133,30 +135,19 @@ if (allowHs256)
 {
     signingKeys.Add(new SymmetricSecurityKey(Encoding.UTF8.GetBytes(jwtKey)));
 }
+
+// JWKS key rotation via ConfigurationManager — handles fetching, caching, and
+// automatic refresh. Free, open-source, part of Microsoft.IdentityModel.
+// See: https://github.com/AzureAD/azure-activedirectory-identitymodel-extensions-for-dotnet
+IConfigurationManager<OpenIdConnectConfiguration>? jwksConfigManager = null;
 if (!string.IsNullOrWhiteSpace(jwksUrl))
 {
-    try
-    {
-        using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
-        var jwksJson = await http.GetStringAsync(jwksUrl);
-        using var doc = System.Text.Json.JsonDocument.Parse(jwksJson);
-        foreach (var k in doc.RootElement.GetProperty("keys").EnumerateArray())
-        {
-            if (k.GetProperty("kty").GetString() != "RSA") continue;
-            var n = Base64UrlEncoder.DecodeBytes(k.GetProperty("n").GetString()!);
-            var e = Base64UrlEncoder.DecodeBytes(k.GetProperty("e").GetString()!);
-            var rsa = RSA.Create();
-            rsa.ImportParameters(new RSAParameters { Modulus = n, Exponent = e });
-            signingKeys.Insert(0, new RsaSecurityKey(rsa)
-            {
-                KeyId = k.TryGetProperty("kid", out var kid) ? kid.GetString() : null,
-            });
-        }
-    }
-    catch (Exception ex)
-    {
-        Console.WriteLine($"JWKS fetch failed ({jwksUrl}): {ex.Message} — HS256 fallback only.");
-    }
+    jwksConfigManager = new ConfigurationManager<OpenIdConnectConfiguration>(
+        jwksUrl,
+        new OpenIdConnectConfigurationRetriever(),
+        new HttpDocumentRetriever { RequireHttps = !isDevelopment }
+    );
+    builder.Services.AddSingleton(jwksConfigManager);
 }
 
 builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
@@ -170,9 +161,13 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
             ValidateIssuerSigningKey = true,
             ValidIssuer = jwtIssuer,
             ValidAudience = jwtAudience,
-            IssuerSigningKeys = signingKeys,
+            IssuerSigningKeys = signingKeys, // HS256 fallback only
             ClockSkew = TimeSpan.Zero
         };
+        if (jwksConfigManager is not null)
+        {
+            options.ConfigurationManager = jwksConfigManager;
+        }
     });
 
 builder.Services.AddAuthorization(options =>

@@ -199,6 +199,7 @@ builder.Services.AddScoped<IContentTypeRepository, ContentTypeRepository>();
 builder.Services.AddScoped<ISearchClickEventRepository, SearchClickEventRepository>();
 builder.Services.AddScoped<IRecentSearchRepository, RecentSearchRepository>();
 builder.Services.AddScoped<IRecentlyViewedRepository, RecentlyViewedRepository>();
+builder.Services.AddScoped<ISearchSynonymRepository, SearchSynonymRepository>();
 
 // Register Services
 builder.Services.AddScoped<ISearchService, SearchService.Infrastructure.Services.SearchService>();
@@ -218,6 +219,34 @@ builder.Services.AddSingleton<IContentIndexingAdapter, PageIndexingAdapter>();
 // Register Background Workers
 builder.Services.AddHostedService<OutboxWorkerService>();
 builder.Services.AddHostedService<ReconciliationWorkerService>();
+
+// Portfolio.Resilience policies (outbound HTTP + database resilience)
+builder.Services.AddPortfolioResilience(b =>
+{
+    b.Options.DefaultPolicy.Logging.ScrubSensitiveData = true;
+    foreach (var policy in b.Options.Policies.Values)
+    {
+        policy.Logging.ScrubSensitiveData = true;
+    }
+
+    b.AddPolicy("neon-database", p =>
+    {
+        p.Retry.MaxAttempts = 5;
+        p.Retry.BaseDelayMs = 2000;
+        p.Circuit.FailureThreshold = 5;
+        p.Circuit.OpenDurationSeconds = 30;
+        p.Timeout.TimeoutMs = 15000;
+    });
+
+    b.AddPolicy("content-service-api", p =>
+    {
+        p.Retry.MaxAttempts = 3;
+        p.Retry.BaseDelayMs = 200;
+        p.Circuit.FailureThreshold = 5;
+        p.Circuit.OpenDurationSeconds = 30;
+        p.Timeout.TimeoutMs = 10000;
+    });
+});
 
 // Add Health Checks
 builder.Services.AddSearchServiceHealthChecks(builder.Configuration);

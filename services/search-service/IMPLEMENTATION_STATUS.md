@@ -151,6 +151,34 @@ This document provides a comprehensive status report of the search-service micro
 - ✅ Resolved NuGet vulnerabilities — pinned `System.Security.Cryptography.Pkcs`/`Xml` to 10.0.15
 - ✅ Sanitized `.env.example` (removed leaked Neon endpoint, added `INTER_SERVICE_API_KEY`)
 
+### Gap-Closure Sprint (post-audit) ✅
+
+**Completed Tasks:**
+- ✅ Added `POST /api/v1/index/events` ingestion endpoint (`IndexController`, X-Api-Key auth) — producers can now push create/update/delete events into `search_index_outbox`
+- ✅ Fixed `TotalCount` — now uses `CountWithFuzzyAsync` (was page-size count, breaking pagination)
+- ✅ Fixed `to_tsquery` multi-word crash — all queries now use safe OR-joined quoted tsquery (`ToOrTsQuery`)
+- ✅ Fixed SQL injection in `SearchWithFuzzyAsync` category filter (was string-interpolated)
+- ✅ Registered `Portfolio.Resilience` with `neon-database` + `content-service-api` policies
+- ✅ Zero-result fallback — retries with lower similarity threshold (0.15), sets `FuzzyFallbackUsed`
+- ✅ Synonym expansion wired — new `ISearchSynonymRepository`/`SearchSynonymRepository`, category-scoped expansion in `SearchAsync`
+- ✅ Recently-viewed retrieval — `GET /api/v1/search/history/viewed` (user or session)
+- ✅ Query validation — 200-char cap, page ≥ 1, pageSize clamped 1–100
+- ✅ Weighted tsvector — title=A, keywords+tags=B, description=C, content=D via `setweight` (reindex to rebuild existing rows)
+- ✅ Added `SearchService.Tests` xUnit project — 16 tests, all passing
+- ⚠️ Decision: search-service NOT added to notification-service outbox polling — its outbox is an internal indexing queue, not a notification event queue; polling would corrupt indexing
+
+**Key Files Created/Modified (gap closure):**
+- `SearchService.API/Controllers/IndexController.cs` (new)
+- `SearchService.API/Controllers/SearchController.cs` (recently-viewed endpoint)
+- `SearchService.API/Program.cs` (synonym repo + Portfolio.Resilience)
+- `SearchService.Application/Interfaces/Repositories/ISearchSynonymRepository.cs` (new)
+- `SearchService.Application/Interfaces/Repositories/ISearchDocumentRepository.cs` (CountWithFuzzyAsync)
+- `SearchService.Application/Interfaces/Services/ISearchService.cs` (GetRecentlyViewedAsync)
+- `SearchService.Infrastructure/Repositories/SearchSynonymRepository.cs` (new)
+- `SearchService.Infrastructure/Repositories/SearchDocumentRepository.cs` (safe tsquery, injection fix, weighted vector, fuzzy count)
+- `SearchService.Infrastructure/Services/SearchService.cs` (validation, synonyms, fallback, real TotalCount)
+- `SearchService.Tests/` (new test project)
+
 **Key Files Created/Modified:**
 - `SearchService.API/HealthChecks/HealthCheckExtensions.cs` (new)
 - `SearchService.API/Program.cs` (updated)
@@ -173,6 +201,7 @@ This document provides a comprehensive status report of the search-service micro
 - ✅ All projects compile successfully
 - ✅ Zero warnings, zero errors
 - ✅ All NuGet vulnerabilities resolved (Pkcs/Xml pinned to 10.0.15)
+- ✅ 16 unit tests passing (IndexingService, SuggestionService)
 
 ### Database Schema
 - ✅ All entities configured in `SearchDbContext`
@@ -228,6 +257,8 @@ This document provides a comprehensive status report of the search-service micro
 - ⏳ Test health check endpoints at runtime (`/health/live`, `/health/ready`)
 - ⏳ Verify Docker build with curl installation
 - ⏳ Test docker-compose deployment
+- ⏳ Reindex existing documents to rebuild weighted search vectors (`POST /api/v1/admin/search/reindex`)
+- ⏳ Wire source services (project/blog/professional-network/landing) to push index events to `POST /api/v1/index/events`
 - ⚠️ Note: service-local `docker-compose.yml` spins up its own postgres/redis — platform discipline uses a shared database via root compose; reconcile before production deploy
 
 **Optional Enhancements:**
@@ -268,7 +299,9 @@ This document provides a comprehensive status report of the search-service micro
 - ✅ RESOLVED: `IndexingService` reindex methods now replay outbox history through adapters
 - ✅ RESOLVED: `ParsePayload` stub removed — raw JSON payload passed to adapters
 - ✅ RESOLVED: `OutboxWorkerService.ParsePayloadToDocument` stub removed — uses `IndexFromPayloadAsync`
-- Consider adding unit tests for critical services
+- ✅ RESOLVED: `TotalCount` pagination bug, `to_tsquery` crash, category SQL injection
+- ✅ RESOLVED: Synonym expansion, zero-result fallback, recently-viewed retrieval, query validation
+- Consider adding integration tests with Testcontainers for repository layer
 
 ## Deployment Instructions
 

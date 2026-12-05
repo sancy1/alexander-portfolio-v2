@@ -15,6 +15,18 @@ public class SearchDocumentRepository : ISearchDocumentRepository
         _context = context;
     }
 
+    // Builds a safe tsquery string: OR-joined, double-quoted terms.
+    // Prevents to_tsquery syntax errors on multi-word or special-character input.
+    private static string ToOrTsQuery(string query)
+    {
+        var terms = query
+            .Split(' ', StringSplitOptions.RemoveEmptyEntries)
+            .Select(t => t.Replace("\"", string.Empty))
+            .Where(t => t.Length > 0);
+
+        return string.Join(" | ", terms.Select(t => $"\"{t}\""));
+    }
+
     public async Task<SearchDocument?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default)
     {
         return await _context.SearchDocuments
@@ -48,7 +60,7 @@ public class SearchDocumentRepository : ISearchDocumentRepository
         if (!string.IsNullOrWhiteSpace(query))
         {
             // Use PostgreSQL full-text search with SearchVector column
-            var tsQuery = EF.Functions.ToTsQuery("english", query);
+            var tsQuery = EF.Functions.ToTsQuery("english", ToOrTsQuery(query));
             queryable = queryable.Where(d => d.SearchVector != null && d.SearchVector.Matches(tsQuery));
         }
 
@@ -72,10 +84,10 @@ public class SearchDocumentRepository : ISearchDocumentRepository
 
         if (!string.IsNullOrWhiteSpace(query))
         {
+            var hasCategory = !string.IsNullOrWhiteSpace(category) && category != "all";
+            var tsQueryString = ToOrTsQuery(query);
+
             // Combine full-text search with fuzzy matching
-            var tsQuery = EF.Functions.ToTsQuery("english", query);
-            
-            // Use raw SQL for fuzzy matching with pg_trgm
             var fuzzyResults = await _context.SearchDocuments
                 .FromSqlRaw(@"
                     SELECT * FROM ""SearchDocuments""
@@ -85,15 +97,15 @@ public class SearchDocumentRepository : ISearchDocumentRepository
                         OR similarity(""Title"", {0}) > {1}
                         OR similarity(""Description"", {0}) > {1}
                     )
-                    {2}
-                    ORDER BY 
+                    AND ({2}::text IS NULL OR ""Category"" = {2})
+                    ORDER BY
                         ts_rank(""SearchVector"", to_tsquery('english', {0})) DESC,
                         similarity(""Title"", {0}) DESC,
                         ""PopularityScore"" DESC,
                         ""PublishedAt"" DESC
                     LIMIT {3} OFFSET {4}",
-                    query, similarityThreshold,
-                    !string.IsNullOrWhiteSpace(category) && category != "all" ? $"AND \"Category\" = '{category}'" : "",
+                    tsQueryString, similarityThreshold,
+                    hasCategory ? category : null,
                     pageSize, (page - 1) * pageSize)
                 .ToListAsync(cancellationToken);
 
@@ -120,11 +132,42 @@ public class SearchDocumentRepository : ISearchDocumentRepository
 
         if (!string.IsNullOrWhiteSpace(query))
         {
-            var tsQuery = EF.Functions.ToTsQuery("english", query);
+            var tsQuery = EF.Functions.ToTsQuery("english", ToOrTsQuery(query));
             queryable = queryable.Where(d => d.SearchVector != null && d.SearchVector.Matches(tsQuery));
         }
 
         return await queryable.CountAsync(cancellationToken);
+    }
+
+    public async Task<int> CountWithFuzzyAsync(string query, string? category, double similarityThreshold = 0.3, CancellationToken cancellationToken = default)
+    {
+        var hasCategory = !string.IsNullOrWhiteSpace(category) && category != "all";
+
+        if (string.IsNullOrWhiteSpace(query))
+        {
+            var queryable = _context.SearchDocuments.Where(d => d.Visibility == "public");
+            if (hasCategory)
+            {
+                queryable = queryable.Where(d => d.Category == category);
+            }
+            return await queryable.CountAsync(cancellationToken);
+        }
+
+        var tsQueryString = ToOrTsQuery(query);
+        var result = await _context.Database
+            .SqlQuery<int>($@"
+                SELECT COUNT(*)::int AS ""Value""
+                FROM ""SearchDocuments""
+                WHERE ""Visibility"" = 'public'
+                AND (
+                    ""SearchVector"" @@ to_tsquery('english', {tsQueryString})
+                    OR similarity(""Title"", {query}) > {similarityThreshold}
+                    OR similarity(""Description"", {query}) > {similarityThreshold}
+                )
+                AND ({(hasCategory ? category : null)}::text IS NULL OR ""Category"" = {(hasCategory ? category : null)})")
+            .ToListAsync(cancellationToken);
+
+        return result.FirstOrDefault();
     }
 
     public async Task<Dictionary<string, int>> GetFacetsAsync(string? query, CancellationToken cancellationToken = default)
@@ -134,7 +177,7 @@ public class SearchDocumentRepository : ISearchDocumentRepository
 
         if (!string.IsNullOrWhiteSpace(query))
         {
-            var tsQuery = EF.Functions.ToTsQuery("english", query);
+            var tsQuery = EF.Functions.ToTsQuery("english", ToOrTsQuery(query));
             queryable = queryable.Where(d => d.SearchVector != null && d.SearchVector.Matches(tsQuery));
         }
 
@@ -152,32 +195,43 @@ public class SearchDocumentRepository : ISearchDocumentRepository
         document.IndexedAt = DateTime.UtcNow;
         document.CreatedAt = DateTime.UtcNow;
         document.UpdatedAt = DateTime.UtcNow;
-        
-        // Generate search vector from title, description, and content
-        if (!string.IsNullOrWhiteSpace(document.Title) || !string.IsNullOrWhiteSpace(document.Description) || !string.IsNullOrWhiteSpace(document.ContentText))
-        {
-            var searchText = $"{document.Title} {document.Description ?? ""} {document.ContentText ?? ""}";
-            document.SearchVector = EF.Functions.ToTsVector("english", searchText);
-        }
-        
+
         _context.SearchDocuments.Add(document);
         await _context.SaveChangesAsync(cancellationToken);
+
+        await RefreshSearchVectorAsync(document, cancellationToken);
     }
 
     public async Task UpdateAsync(SearchDocument document, CancellationToken cancellationToken = default)
     {
         document.UpdatedAt = DateTime.UtcNow;
         document.IndexedAt = DateTime.UtcNow;
-        
-        // Regenerate search vector
-        if (!string.IsNullOrWhiteSpace(document.Title) || !string.IsNullOrWhiteSpace(document.Description) || !string.IsNullOrWhiteSpace(document.ContentText))
-        {
-            var searchText = $"{document.Title} {document.Description ?? ""} {document.ContentText ?? ""}";
-            document.SearchVector = EF.Functions.ToTsVector("english", searchText);
-        }
-        
+
         _context.SearchDocuments.Update(document);
         await _context.SaveChangesAsync(cancellationToken);
+
+        await RefreshSearchVectorAsync(document, cancellationToken);
+    }
+
+    // Weighted search vector per plan: title=A, keywords+tags=B, description=C, content=D
+    private async Task RefreshSearchVectorAsync(SearchDocument document, CancellationToken cancellationToken)
+    {
+        var keywordsAndTags = string.Join(' ', (document.Keywords ?? Array.Empty<string>())
+            .Concat(document.Tags ?? Array.Empty<string>()));
+
+        await _context.Database.ExecuteSqlRawAsync(@"
+            UPDATE ""SearchDocuments"" SET ""SearchVector"" =
+                setweight(to_tsvector('english', {0}), 'A') ||
+                setweight(to_tsvector('english', coalesce({1}, '')), 'B') ||
+                setweight(to_tsvector('english', coalesce({2}, '')), 'C') ||
+                setweight(to_tsvector('english', coalesce({3}, '')), 'D')
+            WHERE ""Id"" = {4}",
+            document.Title,
+            keywordsAndTags,
+            document.Description ?? string.Empty,
+            document.ContentText ?? string.Empty,
+            document.Id,
+            cancellationToken);
     }
 
     public async Task DeleteAsync(string entityType, Guid entityId, CancellationToken cancellationToken = default)

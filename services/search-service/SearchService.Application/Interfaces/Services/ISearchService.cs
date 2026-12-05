@@ -13,6 +13,18 @@ public interface ISearchService
     Task RecordClickEventAsync(Guid searchEventId, Guid documentId, int? position, CancellationToken cancellationToken = default);
     Task RecordPageViewAsync(Guid? userId, string? sessionId, Guid documentId, CancellationToken cancellationToken = default);
     Task ClearSearchHistoryAsync(Guid userId, CancellationToken cancellationToken = default);
+    Task<IEnumerable<RecentlyViewedItem>> GetRecentlyViewedAsync(Guid? userId, string? sessionId, int limit = 10, CancellationToken cancellationToken = default);
+}
+
+public class RecentlyViewedItem
+{
+    public Guid DocumentId { get; set; }
+    public string? Title { get; set; }
+    public string? UrlPath { get; set; }
+    public string? Category { get; set; }
+    public string? TypeLabel { get; set; }
+    public string? IconKey { get; set; }
+    public DateTime ViewedAt { get; set; }
 }
 
 public class SearchQuery

@@ -6,12 +6,18 @@ namespace SearchService.Infrastructure.Services;
 
 public class SearchService : ISearchService
 {
+    private const int MaxQueryLength = 200;
+    private const int MaxPageSize = 100;
+    private const double DefaultSimilarityThreshold = 0.3;
+    private const double FallbackSimilarityThreshold = 0.15;
+
     private readonly ISearchDocumentRepository _documentRepository;
     private readonly ISearchEventRepository _eventRepository;
     private readonly ISearchIndexOutboxRepository _outboxRepository;
     private readonly ISearchClickEventRepository _clickEventRepository;
     private readonly IRecentSearchRepository _recentSearchRepository;
     private readonly IRecentlyViewedRepository _recentlyViewedRepository;
+    private readonly ISearchSynonymRepository _synonymRepository;
     private readonly RankingService _rankingService;
     private readonly FacetService _facetService;
     private readonly SuggestionService _suggestionService;
@@ -23,6 +29,7 @@ public class SearchService : ISearchService
         ISearchClickEventRepository clickEventRepository,
         IRecentSearchRepository recentSearchRepository,
         IRecentlyViewedRepository recentlyViewedRepository,
+        ISearchSynonymRepository synonymRepository,
         RankingService rankingService,
         FacetService facetService,
         SuggestionService suggestionService)
@@ -33,6 +40,7 @@ public class SearchService : ISearchService
         _clickEventRepository = clickEventRepository;
         _recentSearchRepository = recentSearchRepository;
         _recentlyViewedRepository = recentlyViewedRepository;
+        _synonymRepository = synonymRepository;
         _rankingService = rankingService;
         _facetService = facetService;
         _suggestionService = suggestionService;
@@ -41,22 +49,53 @@ public class SearchService : ISearchService
     public async Task<SearchResult> SearchAsync(SearchQuery query, CancellationToken cancellationToken = default)
     {
         var startTime = DateTime.UtcNow;
-        
-        // Normalize query
-        var normalizedQuery = NormalizeQuery(query.Query);
-        
+
+        // Validate and clamp inputs
+        var rawQuery = (query.Query ?? string.Empty).Trim();
+        if (rawQuery.Length > MaxQueryLength)
+        {
+            rawQuery = rawQuery[..MaxQueryLength];
+        }
+        query.Page = Math.Max(1, query.Page);
+        query.PageSize = Math.Clamp(query.PageSize, 1, MaxPageSize);
+
+        // Normalize query and expand with synonyms
+        var normalizedQuery = NormalizeQuery(rawQuery);
+        var expandedQuery = await ExpandWithSynonymsAsync(normalizedQuery, query.Category, cancellationToken);
+
+        var searchQuery = string.IsNullOrWhiteSpace(expandedQuery) ? normalizedQuery : expandedQuery;
+
         // Use database-level search with PostgreSQL FTS and fuzzy matching
-        var documents = await _documentRepository.SearchWithFuzzyAsync(
-            normalizedQuery, 
-            query.Category, 
-            query.Page, 
-            query.PageSize, 
-            similarityThreshold: 0.3, 
+        var documents = (await _documentRepository.SearchWithFuzzyAsync(
+            searchQuery,
+            query.Category,
+            query.Page,
+            query.PageSize,
+            DefaultSimilarityThreshold,
+            cancellationToken)).ToList();
+
+        var fuzzyFallbackUsed = false;
+
+        // Zero-result fallback: retry with a lower similarity threshold
+        if (documents.Count == 0 && !string.IsNullOrWhiteSpace(searchQuery) && query.Page == 1)
+        {
+            documents = (await _documentRepository.SearchWithFuzzyAsync(
+                searchQuery,
+                query.Category,
+                query.Page,
+                query.PageSize,
+                FallbackSimilarityThreshold,
+                cancellationToken)).ToList();
+
+            fuzzyFallbackUsed = documents.Count > 0;
+        }
+
+        var totalCount = await _documentRepository.CountWithFuzzyAsync(
+            searchQuery,
+            query.Category,
+            fuzzyFallbackUsed ? FallbackSimilarityThreshold : DefaultSimilarityThreshold,
             cancellationToken);
-        
-        var documentsList = documents.ToList();
-        var totalCount = documentsList.Count;
-        
+
         // Calculate facets
         var facets = await _documentRepository.GetFacetsAsync(normalizedQuery, cancellationToken);
 
@@ -71,7 +110,7 @@ public class SearchService : ISearchService
             CategoryFilter = query.Category,
             ResultCount = totalCount,
             SearchDurationMs = searchDuration,
-            FuzzyFallbackUsed = false
+            FuzzyFallbackUsed = fuzzyFallbackUsed
         };
 
         await _eventRepository.AddAsync(searchEvent, cancellationToken);
@@ -84,12 +123,12 @@ public class SearchService : ISearchService
 
         return new SearchResult
         {
-            Documents = documentsList,
+            Documents = documents,
             TotalCount = totalCount,
             Page = query.Page,
             PageSize = query.PageSize,
             Facets = facets,
-            FuzzyFallbackUsed = false,
+            FuzzyFallbackUsed = fuzzyFallbackUsed,
             InterpretedQuery = normalizedQuery
         };
     }
@@ -165,6 +204,91 @@ public class SearchService : ISearchService
     public async Task ClearSearchHistoryAsync(Guid userId, CancellationToken cancellationToken = default)
     {
         await _recentSearchRepository.DeleteByUserIdAsync(userId, cancellationToken);
+    }
+
+    public async Task<IEnumerable<RecentlyViewedItem>> GetRecentlyViewedAsync(Guid? userId, string? sessionId, int limit = 10, CancellationToken cancellationToken = default)
+    {
+        limit = Math.Clamp(limit, 1, 50);
+
+        IEnumerable<RecentlyViewed> views;
+        if (userId.HasValue)
+        {
+            views = await _recentlyViewedRepository.GetByUserIdAsync(userId.Value, limit, cancellationToken);
+        }
+        else if (!string.IsNullOrWhiteSpace(sessionId))
+        {
+            views = await _recentlyViewedRepository.GetBySessionIdAsync(sessionId, limit, cancellationToken);
+        }
+        else
+        {
+            return Enumerable.Empty<RecentlyViewedItem>();
+        }
+
+        var documentIds = views.Select(v => v.DocumentId).Distinct().ToList();
+        var documents = (await _documentRepository.GetByIdsAsync(documentIds, cancellationToken))
+            .ToDictionary(d => d.Id);
+
+        return views
+            .Where(v => documents.ContainsKey(v.DocumentId))
+            .Select(v =>
+            {
+                var doc = documents[v.DocumentId];
+                return new RecentlyViewedItem
+                {
+                    DocumentId = doc.Id,
+                    Title = doc.Title,
+                    UrlPath = doc.UrlPath,
+                    Category = doc.Category,
+                    TypeLabel = doc.TypeLabel,
+                    IconKey = doc.IconKey,
+                    ViewedAt = v.ViewedAt
+                };
+            });
+    }
+
+    private async Task<string> ExpandWithSynonymsAsync(string normalizedQuery, string? category, CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(normalizedQuery))
+        {
+            return normalizedQuery;
+        }
+
+        var synonyms = await _synonymRepository.GetActiveAsync(cancellationToken);
+        if (!synonyms.Any())
+        {
+            return normalizedQuery;
+        }
+
+        var terms = normalizedQuery.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        var expanded = new HashSet<string>(terms, StringComparer.OrdinalIgnoreCase);
+
+        foreach (var term in terms)
+        {
+            foreach (var synonym in synonyms)
+            {
+                // Category-scoped synonyms only apply when the search category matches
+                if (synonym.Category != null && !string.Equals(synonym.Category, category, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                var matchesTerm = string.Equals(synonym.Term, term, StringComparison.OrdinalIgnoreCase)
+                    || synonym.Synonyms.Any(s => string.Equals(s, term, StringComparison.OrdinalIgnoreCase));
+
+                if (matchesTerm)
+                {
+                    foreach (var s in synonym.Synonyms)
+                    {
+                        if (!string.IsNullOrWhiteSpace(s))
+                        {
+                            expanded.Add(s.Trim().ToLowerInvariant());
+                        }
+                    }
+                }
+            }
+        }
+
+        return string.Join(" ", expanded);
     }
 
     private string NormalizeQuery(string query)

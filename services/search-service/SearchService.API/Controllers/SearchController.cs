@@ -217,6 +217,26 @@ public class SearchController : ControllerBase
         }
     }
 
+    [HttpGet("history/viewed")]
+    [AllowAnonymous]
+    public async Task<ActionResult<IEnumerable<RecentlyViewedItem>>> GetRecentlyViewed([FromQuery] int limit = 10, CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            var userId = User.Identity?.IsAuthenticated == true ? Guid.Parse(User.FindFirst("sub")?.Value ?? Guid.Empty.ToString()) : (Guid?)null;
+            var sessionId = Request.Headers["X-Session-Id"].FirstOrDefault();
+
+            var items = await _searchService.GetRecentlyViewedAsync(userId, sessionId, limit, cancellationToken);
+
+            return Ok(items);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Error occurred while getting recently viewed items");
+            return StatusCode(500, new { error = "An error occurred while getting recently viewed items" });
+        }
+    }
+
     [HttpDelete("history")]
     [Authorize]
     public async Task<ActionResult> ClearSearchHistory(CancellationToken cancellationToken)

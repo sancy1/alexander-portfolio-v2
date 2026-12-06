@@ -21,6 +21,7 @@
 - [🏗️ Architecture](#️-architecture)
 - [🚀 Quick Start](#-quick-start)
 - [🔄 Service Integration](#-service-integration)
+- [🧰 Shared .NET Libraries](#️-shared-net-libraries)
 - [📡 API Endpoints](#-api-endpoints)
 - [🔐 Authentication](#-authentication)
 - [🗄️ Database Schema](#️-database-schema)
@@ -641,7 +642,73 @@ Authorization: Bearer <JWT>
 This is the service-to-service contract used by the active implementation.
 
 ---
+� Shared .NET Libraries
 
+Every .NET service in the stack is built on two in-house libraries that provide the resilience and API-platform plumbing — referenced by 22 projects across the repo. This is what keeps the services consistent, observable, and hardened without copy-pasted middleware.
+
+## 🛡️ Portfolio.Resilience (`Portfolio.Resilience` v0.9.x)
+
+A custom resilience toolkit ( Polly-style policies, purpose-built for this platform) registered via `AddPortfolioResilience(...)` in each service's `Program.cs`.
+
+| Capability | What it provides |
+| ---------- | ---------------- |
+| 🔁 **Retry** | Configurable attempts, base delay, exponential backoff per policy |
+| 🔌 **Circuit breaker** | Closed → Open → HalfOpen state machine; failure threshold, open duration, success probes; optional transient-only counting |
+| ⏱️ **Timeout** | Per-attempt/per-pipeline timeout budgets |
+| 🚧 **Bulkhead** | Concurrency isolation so one slow dependency can't exhaust threads |
+| 🚦 **Rate limiter** | Outbound throttling with configurable strategies |
+| 🏹 **Hedging** | Parallel hedged requests with stagger delays, cancellation of losers, won/lost events |
+| 🧠 **Error classification** | Transient vs permanent mapping — HTTP status codes, PostgreSQL SQLSTATE codes, exception type names; caller-cancellation aware |
+| 🔗 **Correlation** | `AsyncLocal` correlation context propagated across async flows and into outbound HTTP calls |
+| 🆔 **Idempotency** | Ambient idempotency keys on outbound requests (`Idempotency-Key` header, Stripe/Adyen convention) via `ResilientHttpMessageHandler` |
+| 🧹 **PII/PCI scrubbing** | `ScrubSensitiveData` + `DefaultPciScrubber` — sensitive fields stripped from logs/events before they leave the process |
+| 📊 **Observability** | `ILogSink`/`IMetricSink` (console, file, in-memory, composite), latency tracker, circuit-breaker monitor, structured `ResilienceEvent`s |
+
+**Named policies in use** (e.g. search-service): `neon-database` (5 retries, 2s base delay, 15s timeout, circuit opens after 5 failures) and `content-service-api` (3 retries, 10s timeout) — plus `EnableRetryOnFailure` on the Npgsql connection itself.
+
+## 🚀 ApiPilot (`ApiPilot.*` v1.0.7)
+
+An API-platform layer (`ApiPilot.Core`, `ApiPilot.AspNetCore`, `ApiPilot.Security`) that standardizes every service's HTTP surface.
+
+| Capability | What it provides |
+| ---------- | ---------------- |
+| 📦 **Error envelope** | `ErrorResponse` — stable machine-readable codes + safe human messages; `IApiErrorMapper` maps exceptions without leaking stack traces |
+| 🔍 **Correlation IDs** | Incoming `X-Correlation-Id` validated against a regex; invalid IDs replaced (never trusted); echoed in every response `meta` block |
+| 🛡️ **CSRF protection** | `AddApiPilotCsrf` + `UseApiPilotCsrfProtection` — token-based CSRF for cookie-authenticated flows |
+| 🌐 **Origin policy** | `AddApiPilotOriginPolicy` — exact-match allowlist of `CORS_ALLOWED_ORIGINS`, `CSRF_ORIGIN_REJECTED` on mismatch, same-origin allowed, missing-origin policy configurable |
+| 🍪 **Secure cookies** | `AddApiPilotCookies` + Data Protection for cookie encryption/signing |
+| 📄 **Fetch metadata** | `UseApiPilotFetchMetadata` — `Sec-Fetch-*` header enforcement for modern browsers |
+| 📑 **Pagination** | `AddApiPilotPagination` — consistent page/pageSize request & envelope handling |
+| 🧾 **OpenAPI** | `AddApiPilotOpenApi` — auto-generated, titled per-service API documents |
+| 🔀 **Content negotiation** | `UseApiPilotContentNegotiation` + `AddApiPilotJson` — consistent JSON serialization (incl. dictionary key casing) |
+| ⚠️ **Exception middleware** | `AddApiPilotExceptions` / `UseApiPilotExceptions` — unhandled exceptions become safe error envelopes, never raw 500s |
+
+**Typical registration** (identical across services):
+
+```csharp
+builder.Services.AddControllers().AddApiPilotJson();
+builder.Services.AddApiPilotCorrelation();
+builder.Services.AddApiPilotExceptions();
+builder.Services.AddApiPilotPagination();
+builder.Services.AddApiPilotCsrf();
+builder.Services.AddApiPilotCookies();
+builder.Services.AddApiPilotOriginPolicy(o => { /* CORS_ALLOWED_ORIGINS allowlist */ });
+builder.Services.AddApiPilotFetchMetadata();
+builder.Services.AddApiPilotOpenApi(o => o.DocumentTitle = "...");
+
+app.UseApiPilotCorrelation();
+app.UseApiPilotExceptions();
+app.UseApiPilotCsrfProtection();
+app.UseApiPilotOriginPolicy();
+app.UseApiPilotFetchMetadata();
+app.UseApiPilotContentNegotiation();
+```
+
+> **Why it matters:** Portfolio.Resilience makes inter-service calls and DB access survive partial outages (retry → circuit → fallback), while ApiPilot makes every public API behave identically — same error shape, same correlation tracing, same CSRF/origin defenses. Together they are the platform's "senior engineer" baseline: no service hand-rolls its own retry logic or error middleware.
+
+---
+
+# �
 # 🧪 Testing
 
 ## ✅ Validation commands

@@ -9,7 +9,7 @@
 ![Redis](https://img.shields.io/badge/Redis-7.0-DC382D?style=for-the-badge&logo=redis&logoColor=white)
 ![JWT](https://img.shields.io/badge/JWT-RS256%2FHS256-000000?style=for-the-badge&logo=jsonwebtokens&logoColor=white)
 
-### 🚀 Services: auth-service · landing-page-service · blog-service · ai-studio (+workers) · ai-search-service (+workers) · risk-service · notification-service · search-service · api-gateway
+### 🚀 Services: auth-service · landing-page-service · blog-service · ai-studio (+workers) · ai-search-service (+workers) · risk-service · notification-service · search-service · professional-network-service · api-gateway
 
 </div>
 
@@ -101,6 +101,19 @@
 │                                                            │
 │  • Internal abuse/risk decisions, review cases, incidents  │
 │  • X-Api-Key only (per-consumer keys, fail-closed)         │
+├────────────────────────────────────────────────────────────┤
+│           Professional Network Service (.NET 10)           │
+│                                                            │
+│  • Career matrix: skills, experience, certifications       │
+│  • Recommendations/testimonials                            │
+│  • Publishes index events to search-service outbox         │
+├────────────────────────────────────────────────────────────┤
+│                Search Service (.NET 10)                    │
+│                                                            │
+│  • PostgreSQL FTS (tsvector) + pg_trgm fuzzy matching      │
+│  • Transactional outbox indexing pipeline + workers        │
+│  • Dynamic content-type registration, facets, analytics    │
+│  • JWT auth + Admin/Service roles + X-Api-Key ingestion    │
 ├────────────────────────────────────────────────────────────┤
 │                 Notification Service (Go Gin)              │
 │                                                            │
@@ -207,6 +220,14 @@ dotnet ef database update \
   --project SearchService.Infrastructure \
   --startup-project SearchService.API
 cd SearchService.API && dotnet run               # http://localhost:5298
+
+# --- Professional Network Service (.NET 10) ---
+cd ../../professional-network-service
+dotnet restore
+dotnet ef database update \
+  --project ProfessionalNetworkService.Infrastructure \
+  --startup-project ProfessionalNetworkService.API
+cd ProfessionalNetworkService.API && dotnet run   # http://localhost:5297
 ```
 
 ---
@@ -228,6 +249,7 @@ Each service reads its own `.env` (loaded at startup). The `.env` files share `J
 | AI Studio | `services/ai-studio/.env` | 5291 |
 | AI Search | `services/ai-search-service/.env` | 5293 |
 | Search | `services/search-service/.env` (or `SearchService.API/.env`) | 5298 |
+| Professional Network | `services/professional-network-service/.env` | 5297 |
 | Notification | `services/notification-service/.env` | 8081 |
 
 Key variables (all services):
@@ -390,6 +412,53 @@ Public content endpoints (no auth) and admin-gated management endpoints (JWT + `
 | POST   | `/api/v1/outbox/ack`                  | � X-Api-Key| Acknowledge processed    |
 
 > Full endpoint list: Swagger UI at `/swagger` (gated by `ENABLE_SWAGGER` + basic auth) or ApiPilot OpenAPI at `/openapi/v1.json`.
+
+---
+
+## 🔎 Search Service (port 5298)
+
+Site-wide search across all services. Public search endpoints, JWT-protected user history, Admin-gated analytics/reindex, and `X-Api-Key`-gated indexing ingestion.
+
+| Method | Endpoint                              | Auth        | Description                    |
+| ------ | ------------------------------------- | ----------- | ------------------------------ |
+| GET    | `/api/v1/search`                      | ❌          | Full-text + fuzzy search       |
+| GET    | `/api/v1/search/suggestions`          | ❌          | Query suggestions              |
+| GET    | `/api/v1/search/popular`              | ❌          | Popular searches               |
+| GET    | `/api/v1/search/facets`               | ❌          | Category/tag facets            |
+| GET    | `/api/v1/search/recent`               | ✅ JWT      | Recent searches (per user)     |
+| GET    | `/api/v1/search/history/viewed`       | ❌/✅       | Recently viewed (user/session) |
+| POST   | `/api/v1/search/events`               | ❌          | Record search/click events     |
+| POST   | `/api/v1/search/history/view`         | ❌          | Record page view               |
+| DELETE | `/api/v1/search/history`              | ✅ JWT      | Clear search history           |
+| GET    | `/api/v1/search/content-types`        | ❌          | List registered content types  |
+| POST   | `/api/v1/search/content-types`        | ✅ Admin/Service | Register content type      |
+| PUT    | `/api/v1/search/content-types/{id}`   | ✅ Admin/Service | Update content type        |
+| DELETE | `/api/v1/search/content-types/{id}`   | ✅ Admin    | Delete content type            |
+| POST   | `/api/v1/index/events`                | 🔑 X-Api-Key| Ingest index event (outbox)    |
+| GET    | `/api/v1/outbox/pending`              | 🔑 X-Api-Key| Pending outbox messages        |
+| POST   | `/api/v1/outbox/ack`                  | 🔑 X-Api-Key| Acknowledge outbox messages    |
+| GET    | `/api/v1/admin/search/health`         | ✅ Admin    | Indexing health                |
+| POST   | `/api/v1/admin/search/reindex`        | ✅ Admin    | Trigger reindex                |
+| GET    | `/api/v1/admin/search/analytics`      | ✅ Admin    | Search analytics (≤365 days)   |
+| GET    | `/api/v1/admin/search/zero-results`   | ✅ Admin    | Zero-result queries            |
+| GET    | `/health/live` `/health/ready`        | ❌          | Liveness / readiness probes    |
+
+Producers (project, blog, professional-network services) publish `create`/`update`/`delete` events to `POST /api/v1/index/events` with the `X-Api-Key` header; the outbox worker indexes them asynchronously.
+
+---
+
+## 💼 Professional Network Service (port 5297)
+
+Career-matrix content: skills, experience, certifications, recommendations. JWT-authenticated reads, Admin-gated writes, publishes index events to search-service.
+
+| Method | Endpoint                                   | Auth     | Description              |
+| ------ | ------------------------------------------ | -------- | ------------------------ |
+| GET    | `/api/v1/skills` `/experience` `/certifications` | ❌/✅ | Career matrix content    |
+| GET    | `/api/v1/recommendations`                  | ❌       | Public recommendations   |
+| POST   | `/api/v1/recommendations`                  | ✅ JWT   | Submit recommendation    |
+| GET/POST/PUT/DELETE | `/api/v1/admin/...`              | ✅ Admin | Content management       |
+
+> Full endpoint list: `services/professional-network-service/RUN.MD`.
 
 ---
 

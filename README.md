@@ -9,7 +9,7 @@
 ![Redis](https://img.shields.io/badge/Redis-7.0-DC382D?style=for-the-badge&logo=redis&logoColor=white)
 ![JWT](https://img.shields.io/badge/JWT-RS256%2FHS256-000000?style=for-the-badge&logo=jsonwebtokens&logoColor=white)
 
-### 🚀 Services: auth-service · landing-page-service · blog-service · ai-studio (+workers) · ai-search-service (+workers) · risk-service · notification-service · search-service · professional-network-service · api-gateway
+### 🚀 Services: auth-service · landing-page-service · blog-service · project-service · record-service · activity-service · ai-studio (+workers) · ai-search-service (+workers) · risk-service · notification-service · search-service · professional-network-service · api-gateway
 
 </div>
 
@@ -90,12 +90,35 @@
 │  • Security headers middleware, per-IP+path rate limits    │
 │  • transactional outbox writes                             │
 ├────────────────────────────────────────────────────────────┤
+│            Project Service (.NET 10)                       │
+│                                                            │
+│  • Admin-curated projects showcase + demo pages            │
+│  • Filterable/paginated public grid, JWT admin writes      │
+│  • Publishes index events to search-service                │
+├────────────────────────────────────────────────────────────┤
+│             Record Service (.NET 10)                       │
+│                                                            │
+│  • User-owned portfolio record sections                    │
+│  • Projects/experience/education/skills per user           │
+│  • Publishes record.* events to activity feed              │
+├────────────────────────────────────────────────────────────┤
+│            Activity Service (.NET 10)                      │
+│                                                            │
+│  • Aggregates outbox events from every service             │
+│  • Per-user activity feed, stats, trends, breakdowns       │
+├────────────────────────────────────────────────────────────┤
 │              AI Studio (Python/FastAPI) + Workers          │
 │                                                            │
 │  • LLM generation jobs, BYOK (AES-256-GCM envelope)        │
 │  • Model router w/ circuit breakers + cooldowns            │
 │  • SSRF-guarded custom providers, per-user rate limits     │
 │  • background workers run as a separate service            │
+├────────────────────────────────────────────────────────────┤
+│           AI Search Service (Python/FastAPI)               │
+│                                                            │
+│  • Hybrid keyword + vector (pgvector) search               │
+│  • Grounded chat with citations, SSE widget                │
+│  • Capability registry, execution gateway, analytics       │
 ├────────────────────────────────────────────────────────────┤
 │              Risk Service (.NET 10)                        │
 │                                                            │
@@ -128,13 +151,18 @@
 ├────────────────────────────────────────────────────────────┤
 │                    Shared Data Stores                      │
 │                                                            │
-│  • PostgreSQL: auth data, landing content, notifications,  │
-│    outbox/inbox                                            │
+│  • PostgreSQL: ONE shared Neon `neondb` database — every   │
+│    service owns an isolated schema (public/auth,           │
+│    landing_page, blog, project, record, activity, risk,    │
+│    notification, ai_studio, ai_search)                     │
+│  • NO cross-service foreign keys — inter-service refs are  │
+│    logical UUIDs resolved via HTTP APIs                    │
+│  • Events flow via transactional outbox + HTTP polling     │
 │  • Redis: blacklist, cache, rate limiting, idempotency     │
 └────────────────────────────────────────────────────────────┘
 ```
 
-The active inter-service model is no longer broker-based. Events are written to each producer's outbox in the same database transaction, then the notification-service polls via HTTP (authenticated with `X-Api-Key`) and acknowledges processed messages.
+The active inter-service model is no longer broker-based. Events are written to each producer's outbox in the same database transaction, then consumers (notification-service, activity-service, search-service workers) poll via HTTP (authenticated with `X-Api-Key`) and acknowledge processed messages. All services share one PostgreSQL database (`neondb` on Neon) with per-service schema isolation — there are no cross-service foreign keys; references between services are logical UUIDs resolved through APIs.
 
 ---
 
@@ -188,6 +216,21 @@ cd ../blog-service
 dotnet restore
 cd BlogService.API && dotnet run               # http://localhost:5293
 
+# --- Project Service (.NET 10) ---
+cd ../../project-service
+dotnet restore
+cd ProjectService.API && dotnet run            # http://localhost:5296
+
+# --- Record Service (.NET 10) ---
+cd ../../record-service
+dotnet restore
+cd RecordService.API && dotnet run             # http://localhost:5295
+
+# --- Activity Service (.NET 10) ---
+cd ../../activity-service
+dotnet restore
+cd ActivityService.API && dotnet run           # http://localhost:5293
+
 # --- Risk Service (.NET 10) ---
 cd ../../risk-service
 dotnet restore
@@ -203,7 +246,7 @@ uvicorn app.main:app --port 5291               # http://localhost:5291
 python -m workers.run_all
 
 # --- AI Search Service (Python) ---
-cd ../../ai-search-service
+cd ../ai-search-service
 python -m venv .venv && .venv\Scripts\activate   # or: source .venv/bin/activate
 pip install -r requirements.txt
 alembic upgrade head                             # requires pgvector on Postgres
@@ -214,7 +257,7 @@ python -m workers.indexer
 python scripts/smoke.py --base http://localhost:5293
 
 # --- Search Service (.NET 10) ---
-cd ../../search-service
+cd ../search-service
 dotnet restore
 dotnet ef database update \
   --project SearchService.Infrastructure \
@@ -245,6 +288,9 @@ Each service reads its own `.env` (loaded at startup). The `.env` files share `J
 | Auth | `services/auth-service/AuthService.API/.env` | 5000 |
 | Landing Page | `services/landing-page-service/LandingPageService.API/.env` | 5287 |
 | Blog | `services/blog-service/BlogService.API/.env` | 5290 |
+| Project | `services/project-service/ProjectService.API/.env` | 5296 |
+| Record | `services/record-service/RecordService.API/.env` | 5295 |
+| Activity | `services/activity-service/ActivityService.API/.env` | 5293 |
 | Risk | `services/risk-service/RiskService.API/.env` | 5292 |
 | AI Studio | `services/ai-studio/.env` | 5291 |
 | AI Search | `services/ai-search-service/.env` | 5293 |

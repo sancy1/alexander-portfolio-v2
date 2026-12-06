@@ -103,6 +103,21 @@ Legend: 🔴 required · 🟡 required in production · ⚪ optional
 | `SITE_BASE_URL` | 🟡 | Public site base for result links. |
 | `CORS_ALLOWED_ORIGINS` | 🟡 | Browser origins (widget). |
 
+## search-service (`services/search-service/.env` or `SearchService.API/.env`)
+
+| Variable | Req | Notes |
+| -------- | --- | ----- |
+| `JWT_SECRET` | 🔴 | Shared HS256 secret (same as other .NET services). |
+| `DATABASE_URL` | 🔴 | PostgreSQL DSN (`Host=...;...` or `postgresql://` URI). |
+| `REDIS_URL` | 🔴 | Redis connection (`host:port` or full URL). |
+| `INTER_SERVICE_API_KEY` | 🔴 | `X-Api-Key` for `POST /api/v1/index/events` + `/api/v1/outbox/*`. Must match producers. |
+| `JWT_ISSUER` / `JWT_AUDIENCE` | 🟡 | Defaults `search-service` / `portfolio-api`. |
+| `JWT_EXPIRY_MINUTES` | ⚪ | Default 60. |
+| `CORS_ALLOWED_ORIGINS` / `EXTERNAL_CORS_ALLOWED_ORIGINS` | 🟡 | Comma-separated browser origins. |
+| `ASPNETCORE_ENVIRONMENT` / `ASPNETCORE_URLS` | ⚪ | Default port 5298. |
+| `SEARCH_OUTBOX_POLL_SECONDS` / `SEARCH_OUTBOX_BATCH_SIZE` | ⚪ | Outbox worker tuning (defaults 5s / 10). |
+| `SEARCH_RECONCILIATION_INTERVAL_MINUTES` | ⚪ | Reconciliation worker interval (default 60). |
+
 ## api-gateway (`api-gateway` — env at runtime, not .env)
 
 | Variable | Req | Notes |

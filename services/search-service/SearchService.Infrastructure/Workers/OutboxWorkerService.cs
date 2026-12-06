@@ -11,8 +11,8 @@ public class OutboxWorkerService : BackgroundService
 {
     private readonly IServiceProvider _serviceProvider;
     private readonly ILogger<OutboxWorkerService> _logger;
-    private readonly TimeSpan _pollingInterval = TimeSpan.FromSeconds(5);
-    private readonly int _batchSize = 10;
+    private readonly TimeSpan _pollingInterval;
+    private readonly int _batchSize;
 
     public OutboxWorkerService(
         IServiceProvider serviceProvider,
@@ -20,6 +20,10 @@ public class OutboxWorkerService : BackgroundService
     {
         _serviceProvider = serviceProvider;
         _logger = logger;
+        _pollingInterval = TimeSpan.FromSeconds(
+            int.TryParse(Environment.GetEnvironmentVariable("SEARCH_OUTBOX_POLL_SECONDS"), out var s) && s > 0 ? s : 5);
+        _batchSize =
+            int.TryParse(Environment.GetEnvironmentVariable("SEARCH_OUTBOX_BATCH_SIZE"), out var b) && b > 0 ? b : 10;
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)

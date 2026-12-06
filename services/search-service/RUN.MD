@@ -13,9 +13,10 @@ A dedicated microservice for site-wide search across the Alexander Portfolio pla
 Copy `.env.example` to `.env` and configure:
 
 ### Required
-- `JWT_SECRET` - JWT signing key (minimum 32 characters)
+- `JWT_SECRET` - JWT signing key (minimum 32 characters, shared with other services)
 - `DATABASE_URL` - PostgreSQL connection string
 - `REDIS_URL` - Redis connection string
+- `INTER_SERVICE_API_KEY` - API key for inter-service communication (required for `/api/v1/index/events` and `/api/v1/outbox/*`; must match producers)
 
 ### Optional
 - `ASPNETCORE_ENVIRONMENT` - Environment (Development/Production)
@@ -25,7 +26,6 @@ Copy `.env.example` to `.env` and configure:
 - `JWT_EXPIRY_MINUTES` - Token expiry (default: 60)
 - `CORS_ALLOWED_ORIGINS` - Allowed CORS origins
 - `EXTERNAL_CORS_ALLOWED_ORIGINS` - External CORS origins
-- `INTER_SERVICE_API_KEY` - API key for inter-service communication
 
 ## Database Setup
 
@@ -60,6 +60,7 @@ dotnet SearchService.API.dll
 - `POST /api/v1/search/events/` - Record search events
 - `POST /api/v1/search/history/view/` - Record page views
 - `GET /api/v1/search/content-types/` - Get registered content types
+- `GET /api/v1/search/history/viewed` - Get recently viewed items (user or `X-Session-Id`)
 
 ### Authenticated Endpoints
 - `GET /api/v1/search/recent/` - Get recent searches (requires auth)
@@ -78,17 +79,21 @@ dotnet SearchService.API.dll
 - `DELETE /api/v1/search/content-types/{id}` - Delete content type (Admin only)
 
 ### Service Endpoints (Requires X-Api-Key header)
+- `POST /api/v1/index/events` - Ingest indexing events (create/update/delete) into the outbox
 - `GET /api/v1/outbox/pending` - Get pending outbox messages
 - `POST /api/v1/outbox/ack` - Acknowledge outbox messages
 
 ## Health Check
 
-- `GET /health` - Health check endpoint
+- `GET /health/live` - Liveness probe
+- `GET /health/ready` - Readiness probe (checks database + Redis)
+- `GET /health` - Overall health check
 
 ## Monitoring
 
-The service exposes health checks and metrics for monitoring. Configure your monitoring system to check:
-- `/health` - Basic health check
+The service exposes health checks for monitoring. Configure your monitoring system to check:
+- `/health/live` - Liveness
+- `/health/ready` - Readiness (database + Redis)
 - `/api/v1/admin/search/health` - Detailed indexing health (requires admin auth)
 
 ## Troubleshooting
@@ -119,7 +124,7 @@ The service exposes health checks and metrics for monitoring. Configure your mon
 New services can integrate with the search service by:
 
 1. **Registering content types**: `POST /api/v1/search/content-types/`
-2. **Publishing outbox events**: When content changes, publish events to search-service's outbox
-3. **Providing indexing adapter** (optional): For complex content extraction
+2. **Publishing index events**: `POST /api/v1/index/events` with `X-Api-Key` header when content changes (create/update/delete)
+3. **Providing indexing adapter** (optional): For complex content extraction — adapters live in `SearchService.Infrastructure/Indexing/Adapters/`
 
 See `docs/SEARCH_SERVICE_IMPLEMENTATION_PLAN.md` for detailed integration guide.

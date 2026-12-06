@@ -9,7 +9,7 @@
 ![Redis](https://img.shields.io/badge/Redis-7.0-DC382D?style=for-the-badge&logo=redis&logoColor=white)
 ![JWT](https://img.shields.io/badge/JWT-RS256%2FHS256-000000?style=for-the-badge&logo=jsonwebtokens&logoColor=white)
 
-### 🚀 Services: auth-service · landing-page-service · blog-service · ai-studio (+workers) · ai-search-service (+workers) · risk-service · notification-service · api-gateway
+### 🚀 Services: auth-service · landing-page-service · blog-service · ai-studio (+workers) · ai-search-service (+workers) · risk-service · notification-service · search-service · api-gateway
 
 </div>
 
@@ -199,6 +199,14 @@ uvicorn app.main:app --port 5293                 # http://localhost:5293
 python -m workers.indexer
 # Smoke check:
 python scripts/smoke.py --base http://localhost:5293
+
+# --- Search Service (.NET 10) ---
+cd ../../search-service
+dotnet restore
+dotnet ef database update \
+  --project SearchService.Infrastructure \
+  --startup-project SearchService.API
+cd SearchService.API && dotnet run               # http://localhost:5298
 ```
 
 ---
@@ -219,6 +227,7 @@ Each service reads its own `.env` (loaded at startup). The `.env` files share `J
 | Risk | `services/risk-service/RiskService.API/.env` | 5292 |
 | AI Studio | `services/ai-studio/.env` | 5291 |
 | AI Search | `services/ai-search-service/.env` | 5293 |
+| Search | `services/search-service/.env` (or `SearchService.API/.env`) | 5298 |
 | Notification | `services/notification-service/.env` | 8081 |
 
 Key variables (all services):

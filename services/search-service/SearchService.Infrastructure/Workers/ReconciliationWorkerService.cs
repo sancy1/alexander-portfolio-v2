@@ -10,7 +10,7 @@ public class ReconciliationWorkerService : BackgroundService
 {
     private readonly IServiceProvider _serviceProvider;
     private readonly ILogger<ReconciliationWorkerService> _logger;
-    private readonly TimeSpan _reconciliationInterval = TimeSpan.FromMinutes(60);
+    private readonly TimeSpan _reconciliationInterval;
 
     public ReconciliationWorkerService(
         IServiceProvider serviceProvider,
@@ -18,6 +18,8 @@ public class ReconciliationWorkerService : BackgroundService
     {
         _serviceProvider = serviceProvider;
         _logger = logger;
+        _reconciliationInterval = TimeSpan.FromMinutes(
+            double.TryParse(Environment.GetEnvironmentVariable("SEARCH_RECONCILIATION_INTERVAL_MINUTES"), out var m) && m > 0 ? m : 60);
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)

@@ -21,6 +21,20 @@ public class SearchController : ControllerBase
         _logger = logger;
     }
 
+    private static Guid? ParseUserId(System.Security.Claims.ClaimsPrincipal user)
+    {
+        var sub = user.FindFirst("sub")?.Value;
+        if (string.IsNullOrEmpty(sub)) return null;
+        return Guid.TryParse(sub, out var id) ? id : null;
+    }
+
+    private static string? SanitizeSessionId(string? sessionId)
+    {
+        if (string.IsNullOrWhiteSpace(sessionId)) return null;
+        var trimmed = sessionId.Trim();
+        return trimmed.Length > 100 ? trimmed[..100] : trimmed;
+    }
+
     [HttpGet]
     [AllowAnonymous]
     public async Task<ActionResult<SearchResponse>> Search([FromQuery] SearchRequest request, CancellationToken cancellationToken)
@@ -33,8 +47,8 @@ public class SearchController : ControllerBase
                 Category = request.Category,
                 Page = request.Page,
                 PageSize = request.PageSize,
-                UserId = User.Identity?.IsAuthenticated == true ? Guid.Parse(User.FindFirst("sub")?.Value ?? Guid.Empty.ToString()) : null,
-                SessionId = Request.Headers["X-Session-Id"].FirstOrDefault()
+                UserId = User.Identity?.IsAuthenticated == true ? ParseUserId(User) : null,
+                SessionId = SanitizeSessionId(Request.Headers["X-Session-Id"].FirstOrDefault())
             };
 
             var result = await _searchService.SearchAsync(query, cancellationToken);
@@ -120,8 +134,12 @@ public class SearchController : ControllerBase
     {
         try
         {
-            var userId = Guid.Parse(User.FindFirst("sub")?.Value ?? Guid.Empty.ToString());
-            var recentSearches = await _searchService.GetRecentSearchesAsync(userId, null, limit, cancellationToken);
+            var userId = ParseUserId(User);
+            if (!userId.HasValue)
+            {
+                return Unauthorized(new { error = "Invalid or missing user ID" });
+            }
+            var recentSearches = await _searchService.GetRecentSearchesAsync(userId.Value, null, limit, cancellationToken);
             
             return Ok(new RecentSearchResponse
             {
@@ -161,14 +179,15 @@ public class SearchController : ControllerBase
 
     [HttpPost("events")]
     [AllowAnonymous]
+    [EnableRateLimiting("anonymous-events")]
     public async Task<ActionResult> RecordSearchEvent([FromBody] SearchEventRequest request, CancellationToken cancellationToken)
     {
         try
         {
             var searchEvent = new SearchEvent
             {
-                SessionId = Request.Headers["X-Session-Id"].FirstOrDefault(),
-                UserId = User.Identity?.IsAuthenticated == true ? Guid.Parse(User.FindFirst("sub")?.Value ?? Guid.Empty.ToString()) : null,
+                SessionId = SanitizeSessionId(Request.Headers["X-Session-Id"].FirstOrDefault()),
+                UserId = User.Identity?.IsAuthenticated == true ? ParseUserId(User) : null,
                 NormalizedQuery = request.Query.ToLowerInvariant(),
                 CategoryFilter = request.Category,
                 ResultCount = request.ResultCount,
@@ -199,12 +218,13 @@ public class SearchController : ControllerBase
 
     [HttpPost("history/view")]
     [AllowAnonymous]
+    [EnableRateLimiting("anonymous-events")]
     public async Task<ActionResult> RecordPageView([FromBody] PageViewRequest request, CancellationToken cancellationToken)
     {
         try
         {
-            var userId = User.Identity?.IsAuthenticated == true ? Guid.Parse(User.FindFirst("sub")?.Value ?? Guid.Empty.ToString()) : (Guid?)null;
-            var sessionId = Request.Headers["X-Session-Id"].FirstOrDefault();
+            var userId = User.Identity?.IsAuthenticated == true ? ParseUserId(User) : (Guid?)null;
+            var sessionId = SanitizeSessionId(Request.Headers["X-Session-Id"].FirstOrDefault());
 
             await _searchService.RecordPageViewAsync(userId, sessionId, request.DocumentId, cancellationToken);
 
@@ -223,8 +243,14 @@ public class SearchController : ControllerBase
     {
         try
         {
-            var userId = User.Identity?.IsAuthenticated == true ? Guid.Parse(User.FindFirst("sub")?.Value ?? Guid.Empty.ToString()) : (Guid?)null;
-            var sessionId = Request.Headers["X-Session-Id"].FirstOrDefault();
+            var userId = User.Identity?.IsAuthenticated == true ? ParseUserId(User) : (Guid?)null;
+            var sessionId = SanitizeSessionId(Request.Headers["X-Session-Id"].FirstOrDefault());
+
+            // If no user ID and no session ID, return empty (don't allow anonymous access without session)
+            if (!userId.HasValue && string.IsNullOrWhiteSpace(sessionId))
+            {
+                return Ok(Enumerable.Empty<RecentlyViewedItem>());
+            }
 
             var items = await _searchService.GetRecentlyViewedAsync(userId, sessionId, limit, cancellationToken);
 
@@ -243,8 +269,12 @@ public class SearchController : ControllerBase
     {
         try
         {
-            var userId = Guid.Parse(User.FindFirst("sub")?.Value ?? Guid.Empty.ToString());
-            await _searchService.ClearSearchHistoryAsync(userId, cancellationToken);
+            var userId = ParseUserId(User);
+            if (!userId.HasValue)
+            {
+                return Unauthorized(new { error = "Invalid or missing user ID" });
+            }
+            await _searchService.ClearSearchHistoryAsync(userId.Value, cancellationToken);
 
             return Ok();
         }

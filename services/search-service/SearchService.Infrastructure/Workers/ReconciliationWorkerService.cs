@@ -91,25 +91,39 @@ public class ReconciliationWorkerService : BackgroundService
         {
             _logger.LogWarning("Found {Count} failed outbox messages", failedCount);
             
-            // Reset failed messages that haven't exceeded max retries
+            // Reset failed messages that haven't exceeded max retries and aren't too old
             var pendingMessages = await outboxRepository.GetPendingAsync(100, cancellationToken);
+            var maxAge = TimeSpan.FromHours(24); // Don't retry messages older than 24 hours
             var retryableMessages = pendingMessages.Where(m => 
-                m.Status == "failed" && m.RetryCount < m.MaxRetries).ToList();
+                m.Status == "failed" && 
+                m.RetryCount < m.MaxRetries &&
+                (DateTime.UtcNow - m.CreatedAt) < maxAge).ToList();
 
             foreach (var message in retryableMessages)
             {
                 try
                 {
                     message.Status = "pending";
-                    message.RetryCount = 0;
+                    // Don't reset RetryCount - let it increment naturally on next failure
                     message.LastError = null;
                     await outboxRepository.UpdateAsync(message, cancellationToken);
-                    _logger.LogDebug("Reset failed outbox message {Id} for retry", message.Id);
+                    _logger.LogDebug("Reset failed outbox message {Id} for retry (attempt {RetryCount}/{MaxRetries})", 
+                        message.Id, message.RetryCount + 1, message.MaxRetries);
                 }
                 catch (Exception ex)
                 {
                     _logger.LogError(ex, "Failed to reset outbox message {Id}", message.Id);
                 }
+            }
+
+            // Log messages that are too old or exceeded max retries
+            var nonRetryable = pendingMessages.Where(m => 
+                m.Status == "failed" && 
+                (m.RetryCount >= m.MaxRetries || (DateTime.UtcNow - m.CreatedAt) >= maxAge)).ToList();
+            
+            if (nonRetryable.Any())
+            {
+                _logger.LogWarning("Found {Count} non-retryable failed messages (max retries exceeded or too old)", nonRetryable.Count);
             }
         }
 

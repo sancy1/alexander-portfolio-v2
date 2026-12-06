@@ -95,6 +95,13 @@ public class OutboxController : ControllerBase
 
                 if (targetMessage != null)
                 {
+                    // Only allow acknowledgment of messages in valid states
+                    if (targetMessage.Status != "pending" && targetMessage.Status != "processing" && targetMessage.Status != "failed")
+                    {
+                        _logger.LogWarning("Skipping acknowledgment for message {MessageId} in invalid state {Status}", messageId, targetMessage.Status);
+                        continue;
+                    }
+
                     targetMessage.Status = request.Success ? "completed" : "failed";
                     targetMessage.ProcessedAt = DateTime.UtcNow;
                     if (!request.Success)

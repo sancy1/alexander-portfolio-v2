@@ -310,6 +310,7 @@ builder.Services.AddSingleton<IContentSanitizer, HtmlContentSanitizer>();
 // Project showcase services
 builder.Services.AddScoped<IProjectQueryService, ProjectQueryService>();
 builder.Services.AddScoped<IProjectAdminService, ProjectAdminService>();
+builder.Services.AddScoped<ISearchIndexPublisher, SearchIndexPublisher>();
 builder.Services.AddScoped<ICategoryService, CategoryService>();
 builder.Services.AddScoped<IDemoService, DemoService>();
 builder.Services.AddScoped<MediaService>();
@@ -329,6 +330,13 @@ builder.Services.AddHttpClient("demo-proxy", client =>
     client.Timeout = TimeSpan.FromSeconds(8);
 })
 .AddResilientHandler("demo-proxy-api");
+// Named HttpClient for search-service index event publishing (POST /api/v1/index/events)
+builder.Services.AddHttpClient("search-service", client =>
+{
+    client.Timeout = TimeSpan.FromSeconds(5);
+})
+.AddResilientHandler("search-service-api");
+
 
 builder.Services.AddSingleton<IRedisConnectionManager, RedisConnectionManager>();
 builder.Services.AddSingleton<IRedisStartupVerifier, RedisStartupVerifier>();

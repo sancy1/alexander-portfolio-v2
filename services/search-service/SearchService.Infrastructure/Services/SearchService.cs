@@ -142,8 +142,8 @@ public class SearchService : ISearchService
 
         var normalizedQuery = NormalizeQuery(query);
         
-        // Use database-level search to get matching documents
-        var documents = await _documentRepository.SearchAsync(normalizedQuery, null, 1, limit * 2, cancellationToken);
+        // Use database-level fuzzy search to get matching documents
+        var documents = await _documentRepository.SearchWithFuzzyAsync(normalizedQuery, null, 1, limit * 2, DefaultSimilarityThreshold, cancellationToken);
         var documentsList = documents.ToList();
 
         // Use SuggestionService to generate suggestions from matching documents
@@ -298,14 +298,15 @@ public class SearchService : ISearchService
             return string.Empty;
         }
 
-        // Convert to lowercase
+        // Convert to lowercase (handles Unicode)
         var normalized = query.ToLowerInvariant();
         
         // Remove extra whitespace
         normalized = string.Join(" ", normalized.Split(new[] { ' ', '\t', '\n', '\r' }, StringSplitOptions.RemoveEmptyEntries));
         
-        // Remove special characters except spaces
-        normalized = new string(normalized.Where(c => char.IsLetterOrDigit(c) || c == ' ').ToArray());
+        // Remove special characters but preserve Unicode letters and digits
+        // char.IsLetterOrDigit handles Unicode characters properly
+        normalized = new string(normalized.Where(c => char.IsLetterOrDigit(c) || c == ' ' || c == '-' || c == '_').ToArray());
         
         return normalized.Trim();
     }

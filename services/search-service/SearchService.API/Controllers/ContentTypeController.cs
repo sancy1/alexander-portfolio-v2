@@ -88,6 +88,27 @@ public class ContentTypeController : ControllerBase
     {
         try
         {
+            // Validate input formats
+            if (string.IsNullOrWhiteSpace(request.ServiceName) || !System.Text.RegularExpressions.Regex.IsMatch(request.ServiceName, @"^[a-z0-9-]+$"))
+            {
+                return BadRequest(new { error = "ServiceName must be lowercase alphanumeric with hyphens only" });
+            }
+
+            if (string.IsNullOrWhiteSpace(request.EntityType) || !System.Text.RegularExpressions.Regex.IsMatch(request.EntityType, @"^[a-z0-9-]+$"))
+            {
+                return BadRequest(new { error = "EntityType must be lowercase alphanumeric with hyphens only" });
+            }
+
+            if (string.IsNullOrWhiteSpace(request.Category) || request.Category.Length > 50)
+            {
+                return BadRequest(new { error = "Category is required and must be at most 50 characters" });
+            }
+
+            if (string.IsNullOrWhiteSpace(request.TypeLabel) || request.TypeLabel.Length > 50)
+            {
+                return BadRequest(new { error = "TypeLabel is required and must be at most 50 characters" });
+            }
+
             var contentType = new SearchContentType
             {
                 ServiceName = request.ServiceName,

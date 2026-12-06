@@ -175,6 +175,20 @@ func main() {
 			Enabled:    apiKey != "",
 			PathPrefix: "/api/v1", // Record service uses /api/v1/outbox
 		},
+		{
+			Name:       "project-service",
+			URL:        getEnvOrDefault("PROJECT_SERVICE_URL", "http://localhost:5296"),
+			APIKey:     apiKey,
+			Enabled:    apiKey != "",
+			PathPrefix: "/api/v1", // Project service uses /api/v1/outbox
+		},
+		{
+			Name:       "professional-network-service",
+			URL:        getEnvOrDefault("PROFESSIONAL_NETWORK_SERVICE_URL", "http://localhost:5297"),
+			APIKey:     apiKey,
+			Enabled:    apiKey != "",
+			PathPrefix: "/api/v1", // Professional network service uses /api/v1/outbox
+		},
 	}
 
 	// Newsletter email pipeline (blog.newsletter.* → SMTP/SES). Degrades to a

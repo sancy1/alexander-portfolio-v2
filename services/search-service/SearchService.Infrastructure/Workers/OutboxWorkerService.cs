@@ -53,9 +53,20 @@ public class OutboxWorkerService : BackgroundService
         var outboxRepository = scope.ServiceProvider.GetRequiredService<ISearchIndexOutboxRepository>();
         var indexingService = scope.ServiceProvider.GetRequiredService<IIndexingService>();
 
-        var pendingMessages = await outboxRepository.GetPendingAsync(_batchSize, cancellationToken);
+        var pendingMessages = (await outboxRepository.GetPendingAsync(_batchSize, cancellationToken)).ToList();
 
-        foreach (var outbox in pendingMessages)
+        // Filter out stale messages (older than 24 hours)
+        var maxAge = TimeSpan.FromHours(24);
+        var staleThreshold = DateTime.UtcNow - maxAge;
+        var freshMessages = pendingMessages.Where(m => m.CreatedAt >= staleThreshold).ToList();
+        var staleCount = pendingMessages.Count - freshMessages.Count;
+
+        if (staleCount > 0)
+        {
+            _logger.LogWarning("Skipping {Count} stale outbox messages older than 24 hours", staleCount);
+        }
+
+        foreach (var outbox in freshMessages)
         {
             try
             {

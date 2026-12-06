@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 using Npgsql.EntityFrameworkCore.PostgreSQL;
 using SearchService.Application.Interfaces.Repositories;
 using SearchService.Domain.Entities;
@@ -86,27 +87,31 @@ public class SearchDocumentRepository : ISearchDocumentRepository
         {
             var hasCategory = !string.IsNullOrWhiteSpace(category) && category != "all";
             var tsQueryString = ToOrTsQuery(query);
+            var categoryParam = hasCategory ? category : null;
 
-            // Combine full-text search with fuzzy matching
+            // Combine full-text search with fuzzy matching using parameterized query
             var fuzzyResults = await _context.SearchDocuments
                 .FromSqlRaw(@"
                     SELECT * FROM ""SearchDocuments""
                     WHERE ""Visibility"" = 'public'
                     AND (
-                        ""SearchVector"" @@ to_tsquery('english', {0})
-                        OR similarity(""Title"", {0}) > {1}
-                        OR similarity(""Description"", {0}) > {1}
+                        ""SearchVector"" @@ to_tsquery('english', @tsQuery)
+                        OR similarity(""Title"", @query) > @threshold
+                        OR similarity(""Description"", @query) > @threshold
                     )
-                    AND ({2}::text IS NULL OR ""Category"" = {2})
+                    AND (@category::text IS NULL OR ""Category"" = @category)
                     ORDER BY
-                        ts_rank(""SearchVector"", to_tsquery('english', {0})) DESC,
-                        similarity(""Title"", {0}) DESC,
+                        ts_rank(""SearchVector"", to_tsquery('english', @tsQuery)) DESC,
+                        similarity(""Title"", @query) DESC,
                         ""PopularityScore"" DESC,
                         ""PublishedAt"" DESC
-                    LIMIT {3} OFFSET {4}",
-                    tsQueryString, similarityThreshold,
-                    hasCategory ? category : null,
-                    pageSize, (page - 1) * pageSize)
+                    LIMIT @limit OFFSET @offset",
+                    new NpgsqlParameter("tsQuery", tsQueryString),
+                    new NpgsqlParameter("query", query),
+                    new NpgsqlParameter("threshold", similarityThreshold),
+                    new NpgsqlParameter("category", (object?)categoryParam ?? DBNull.Value),
+                    new NpgsqlParameter("limit", pageSize),
+                    new NpgsqlParameter("offset", (page - 1) * pageSize))
                 .ToListAsync(cancellationToken);
 
             return fuzzyResults;
@@ -154,20 +159,31 @@ public class SearchDocumentRepository : ISearchDocumentRepository
         }
 
         var tsQueryString = ToOrTsQuery(query);
-        var result = await _context.Database
-            .SqlQuery<int>($@"
-                SELECT COUNT(*)::int AS ""Value""
-                FROM ""SearchDocuments""
-                WHERE ""Visibility"" = 'public'
-                AND (
-                    ""SearchVector"" @@ to_tsquery('english', {tsQueryString})
-                    OR similarity(""Title"", {query}) > {similarityThreshold}
-                    OR similarity(""Description"", {query}) > {similarityThreshold}
-                )
-                AND ({(hasCategory ? category : null)}::text IS NULL OR ""Category"" = {(hasCategory ? category : null)})")
-            .ToListAsync(cancellationToken);
+        var categoryParam = hasCategory ? category : null;
 
-        return result.FirstOrDefault();
+        // Use parameterized raw SQL to prevent SQL injection
+        var sql = @"
+            SELECT * FROM ""SearchDocuments""
+            WHERE ""Visibility"" = 'public'
+            AND (
+                ""SearchVector"" @@ to_tsquery('english', @tsQuery)
+                OR similarity(""Title"", @query) > @threshold
+                OR similarity(""Description"", @query) > @threshold
+            )
+            AND (@category::text IS NULL OR ""Category"" = @category)";
+
+        var parameters = new[]
+        {
+            new Npgsql.NpgsqlParameter("tsQuery", tsQueryString),
+            new Npgsql.NpgsqlParameter("query", query),
+            new Npgsql.NpgsqlParameter("threshold", similarityThreshold),
+            new Npgsql.NpgsqlParameter("category", (object?)categoryParam ?? DBNull.Value)
+        };
+
+        // Use FromSqlRaw with CountAsync for efficiency
+        return await _context.SearchDocuments
+            .FromSqlRaw(sql, parameters)
+            .CountAsync(cancellationToken);
     }
 
     public async Task<Dictionary<string, int>> GetFacetsAsync(string? query, CancellationToken cancellationToken = default)

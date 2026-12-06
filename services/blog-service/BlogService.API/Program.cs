@@ -281,6 +281,15 @@ builder.Services.AddPortfolioResilience(b =>
         p.Circuit.OpenDurationSeconds = 30;
         p.Timeout.TimeoutMs = 30000;
     });
+
+    b.AddPolicy("search-service-api", p =>
+    {
+        p.Retry.MaxAttempts = 3;
+        p.Retry.BaseDelayMs = 200;
+        p.Circuit.FailureThreshold = 5;
+        p.Circuit.OpenDurationSeconds = 30;
+        p.Timeout.TimeoutMs = 5000;
+    });
 });
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen(c =>
@@ -332,6 +341,8 @@ builder.Services.AddScoped<BlogService.Application.Interfaces.Events.IEventHandl
                            BlogService.Infrastructure.Events.EventHandlerRegistry>();
 builder.Services.AddScoped<BlogService.Infrastructure.Services.MemberSyncService>();
 builder.Services.AddScoped<BlogService.Infrastructure.Services.PostService>();
+builder.Services.AddScoped<BlogService.Application.Interfaces.ISearchIndexPublisher,
+                           BlogService.Infrastructure.Services.SearchIndexPublisher>();
 builder.Services.AddScoped<BlogService.Infrastructure.Services.EngagementService>();
 builder.Services.AddScoped<BlogService.Infrastructure.Services.CommentService>();
 builder.Services.AddScoped<BlogService.Infrastructure.Services.ModerationService>();
@@ -394,6 +405,13 @@ builder.Services.AddHttpClient("url-import", client =>
     client.MaxResponseContentBufferSize = BlogService.Infrastructure.Services.UrlImportService.MaxBytes;
 });
 builder.Services.AddScoped<BlogService.Infrastructure.Services.UrlImportService>();
+
+// Named HttpClient for search-service index event publishing (POST /api/v1/index/events)
+builder.Services.AddHttpClient("search-service", client =>
+{
+    client.Timeout = TimeSpan.FromSeconds(5);
+})
+.AddResilientHandler("search-service-api");
 
 // Named HttpClient for risk-service (S30 abuse escalation events)
 var riskServiceUrl = Environment.GetEnvironmentVariable("RISK_SERVICE_URL") ?? "http://localhost:5100";

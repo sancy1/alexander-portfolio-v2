@@ -107,6 +107,20 @@ public class AdminController : ControllerBase
     {
         try
         {
+            // Validate date range to prevent excessive queries
+            if (startDate.HasValue && endDate.HasValue)
+            {
+                var range = endDate.Value - startDate.Value;
+                if (range.TotalDays > 365)
+                {
+                    return BadRequest(new { error = "Date range cannot exceed 365 days" });
+                }
+                if (range.TotalDays < 0)
+                {
+                    return BadRequest(new { error = "End date must be after start date" });
+                }
+            }
+
             var summary = await _analyticsService.GetAnalyticsSummaryAsync(startDate, endDate, cancellationToken);
             return Ok(summary);
         }

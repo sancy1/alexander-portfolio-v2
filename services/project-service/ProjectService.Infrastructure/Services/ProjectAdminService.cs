@@ -18,13 +18,15 @@ public sealed class ProjectAdminService : IProjectAdminService
 {
     private readonly AppDbContext _db;
     private readonly IOutboxEmitter _outbox;
+    private readonly ISearchIndexPublisher _searchIndex;
 
     private static readonly JsonSerializerOptions JsonOpts = new(JsonSerializerDefaults.Web);
 
-    public ProjectAdminService(AppDbContext db, IOutboxEmitter outbox)
+    public ProjectAdminService(AppDbContext db, IOutboxEmitter outbox, ISearchIndexPublisher searchIndex)
     {
         _db = db;
         _outbox = outbox;
+        _searchIndex = searchIndex;
     }
 
     // ---- reads -------------------------------------------------------------
@@ -103,6 +105,8 @@ public sealed class ProjectAdminService : IProjectAdminService
             await _db.SaveChangesAsync(ct);
         }, ct);
 
+        await _searchIndex.PublishAsync("create", "project", project.Id, ToSearchPayload(project), ct);
+
         return new AdminMutationResult(true, null, project.Id);
     }
 
@@ -157,6 +161,8 @@ public sealed class ProjectAdminService : IProjectAdminService
                 new { projectId = project.Id, slug = project.Slug, fields = changedFields }, ct: ct);
             await _db.SaveChangesAsync(ct);
         }, ct);
+
+        await _searchIndex.PublishAsync("update", "project", project.Id, ToSearchPayload(project), ct);
 
         return new AdminMutationResult(true, null, project.Id);
     }
@@ -237,6 +243,8 @@ public sealed class ProjectAdminService : IProjectAdminService
                 new { projectId = project.Id, slug = project.Slug, fields = changedFields, method = "patch" }, ct: ct);
             await _db.SaveChangesAsync(ct);
         }, ct);
+
+        await _searchIndex.PublishAsync("update", "project", project.Id, ToSearchPayload(project), ct);
 
         return new AdminMutationResult(true, null, project.Id);
     }
@@ -319,6 +327,8 @@ public sealed class ProjectAdminService : IProjectAdminService
             await _db.SaveChangesAsync(ct);
         }, ct);
 
+        await _searchIndex.PublishAsync("delete", "project", project.Id, null, ct);
+
         return new AdminMutationResult(true, null, project.Id);
     }
 
@@ -366,6 +376,8 @@ public sealed class ProjectAdminService : IProjectAdminService
             await _db.SaveChangesAsync(ct);
         }, ct);
 
+        await _searchIndex.PublishAsync("update", "project", project.Id, ToSearchPayload(project), ct);
+
         return new AdminMutationResult(true, null, project.Id);
     }
 
@@ -390,6 +402,8 @@ public sealed class ProjectAdminService : IProjectAdminService
             await _db.SaveChangesAsync(ct);
         }, ct);
 
+        await _searchIndex.PublishAsync("update", "project", project.Id, ToSearchPayload(project), ct);
+
         return new AdminMutationResult(true, null, project.Id);
     }
 
@@ -413,6 +427,8 @@ public sealed class ProjectAdminService : IProjectAdminService
                 new { projectId = project.Id, slug = project.Slug }, ct: ct);
             await _db.SaveChangesAsync(ct);
         }, ct);
+
+        await _searchIndex.PublishAsync("delete", "project", project.Id, null, ct);
 
         return new AdminMutationResult(true, null, project.Id);
     }
@@ -469,6 +485,8 @@ public sealed class ProjectAdminService : IProjectAdminService
             await _db.SaveChangesAsync(ct);
         }, ct);
 
+        await _searchIndex.PublishAsync("update", "project", project.Id, ToSearchPayload(project), ct);
+
         return new AdminMutationResult(true, null, project.Id);
     }
 
@@ -486,6 +504,29 @@ public sealed class ProjectAdminService : IProjectAdminService
     }
 
     // ---- helpers ------------------------------------------------------------
+
+    // Payload contract consumed by search-service ProjectIndexingAdapter.
+    private static object ToSearchPayload(Project p)
+    {
+        var tags = (p.Tags ?? string.Empty)
+            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+        return new
+        {
+            id = p.Id,
+            title = p.Name,
+            description = p.Description,
+            content = p.Content,
+            slug = p.Slug,
+            category = p.Tab.ToString().ToLowerInvariant(),
+            tags,
+            technologies = tags,
+            publishedAt = p.PublishedAt ?? p.CreatedAt,
+            updatedAt = p.UpdatedAt ?? p.CreatedAt,
+            visibility = p.Status == ProjectStatus.Published ? "public" : "private",
+            popularityScore = 0m
+        };
+    }
 
     private async Task<string?> ValidateAsync(ProjectUpsertRequest req, Guid? excludeId, CancellationToken ct)
     {

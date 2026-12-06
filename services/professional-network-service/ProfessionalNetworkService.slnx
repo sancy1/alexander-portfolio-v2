@@ -1,0 +1,6 @@
+<Solution>
+  <Project Path="ProfessionalNetworkService.API/ProfessionalNetworkService.API.csproj" />
+  <Project Path="ProfessionalNetworkService.Application/ProfessionalNetworkService.Application.csproj" />
+  <Project Path="ProfessionalNetworkService.Domain/ProfessionalNetworkService.Domain.csproj" />
+  <Project Path="ProfessionalNetworkService.Infrastructure/ProfessionalNetworkService.Infrastructure.csproj" />
+</Solution>

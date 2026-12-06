@@ -16,6 +16,11 @@ public class IndexController : ControllerBase
         "create", "update", "delete"
     };
 
+    private static readonly HashSet<string> AllowedEntityTypes = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "project", "post", "skill", "experience", "certification", "page", "content-section", "site-config"
+    };
+
     private readonly ISearchIndexOutboxRepository _outboxRepository;
     private readonly ILogger<IndexController> _logger;
 
@@ -66,6 +71,11 @@ public class IndexController : ControllerBase
         if (string.IsNullOrWhiteSpace(request.EntityType) || request.EntityType.Length > 50)
         {
             return BadRequest(new { error = "entityType is required and must be at most 50 characters" });
+        }
+
+        if (!AllowedEntityTypes.Contains(request.EntityType))
+        {
+            return BadRequest(new { error = $"entityType must be one of: {string.Join(", ", AllowedEntityTypes)}" });
         }
 
         if (!request.EntityId.HasValue || request.EntityId.Value == Guid.Empty)

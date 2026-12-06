@@ -37,17 +37,20 @@ public sealed class PostService
     private readonly IOutboxEmitter _outbox;
     private readonly IContentSanitizer _sanitizer;
     private readonly ILogger<PostService> _logger;
+    private readonly ISearchIndexPublisher? _searchIndex;
 
     public PostService(
         AppDbContext db,
         IOutboxEmitter outbox,
         IContentSanitizer sanitizer,
-        ILogger<PostService> logger)
+        ILogger<PostService> logger,
+        ISearchIndexPublisher? searchIndex = null)
     {
         _db = db;
         _outbox = outbox;
         _sanitizer = sanitizer;
         _logger = logger;
+        _searchIndex = searchIndex;
     }
 
     /// <summary>Create a draft post owned by <paramref name="authorId"/>.</summary>
@@ -83,6 +86,7 @@ public sealed class PostService
         }, ct);
 
         _logger.LogInformation("Post {PostId} created by {AuthorId}", post.Id, authorId);
+        await PublishSearchIndexAsync(post, "create", ct);
         return post;
     }
 
@@ -131,6 +135,7 @@ public sealed class PostService
             await _db.SaveChangesAsync(ct);
         }, ct);
 
+        await PublishSearchIndexAsync(post, "update", ct);
         return post;
     }
 
@@ -158,6 +163,7 @@ public sealed class PostService
             await _db.SaveChangesAsync(ct);
         }, ct);
 
+        await PublishSearchIndexAsync(post, "delete", ct);
         return true;
     }
 
@@ -250,6 +256,7 @@ public sealed class PostService
             await _db.SaveChangesAsync(ct);
         }, ct);
 
+        await PublishSearchIndexAsync(post, to == PostStatus.Archived ? "delete" : "update", ct);
         return post;
     }
 
@@ -620,6 +627,45 @@ LIMIT @lim";
 
     // ---- helpers ----
 
+    /// <summary>
+    /// Push the post to search-service after a committed mutation.
+    /// Payload contract consumed by search-service BlogIndexingAdapter.
+    /// </summary>
+    private async Task PublishSearchIndexAsync(Post post, string operation, CancellationToken ct)
+    {
+        if (_searchIndex is null) return;
+
+        if (operation == "delete")
+        {
+            await _searchIndex.PublishAsync("delete", "post", post.Id, null, ct);
+            return;
+        }
+
+        var categoryName = post.CategoryId is null ? null
+            : await _db.Categories.Where(c => c.Id == post.CategoryId)
+                .Select(c => c.Name).FirstOrDefaultAsync(ct);
+        var tagNames = await _db.PostTags
+            .Where(pt => pt.PostId == post.Id)
+            .Join(_db.Tags, pt => pt.TagId, t => t.Id, (pt, t) => t.Name)
+            .ToListAsync(ct);
+
+        await _searchIndex.PublishAsync(operation, "post", post.Id, new
+        {
+            id = post.Id,
+            title = post.Title,
+            excerpt = post.Excerpt,
+            content = post.BodyText ?? post.BodyHtml,
+            slug = post.Slug,
+            category = categoryName ?? "blog",
+            tags = tagNames,
+            publishedAt = post.PublishedAt ?? post.CreatedAt,
+            updatedAt = post.UpdatedAt ?? post.CreatedAt,
+            visibility = post.Status == PostStatus.Published ? "public" : "private",
+            popularityScore = post.ViewCount + post.LikeCount * 2 + post.CommentCount * 3,
+            author = post.AuthorId.ToString()
+        }, ct);
+    }
+
     private void ApplyComputedFields(Post post)
     {
         post.BodyText = _sanitizer.ExtractText(post.BodyHtml);
@@ -695,6 +741,7 @@ LIMIT @lim";
             await _db.SaveChangesAsync(ct);
         }, ct);
 
+        await PublishSearchIndexAsync(post, "update", ct);
         return post;
     }
 
